@@ -107,6 +107,7 @@ async function checkNavigation(engine, options, label) {
           '/tgw/api/v1/webui/telegram-bots': { revision: 'fixture-bots', bots: [] },
           '/tgw/api/v1/webui/question-answers': { answers: [] },
           '/tgw/api/v1/webui/push/config': { supported: false, subscribed: false },
+          '/tgw/api/v1/webui/live-voice/settings': { enabled: false, key_saved: false, model: 'gpt-live-1.1', models: ['gpt-live-1.1'] },
         };
         if (Object.hasOwn(responses, url.pathname)) return json(responses[url.pathname]);
       }

@@ -432,7 +432,7 @@ async function webUIChecks(browser, width, usageOnly = false, costOnly = false, 
   assert.equal(await page.locator('#claude-balance').textContent(), 'Credits —');
   await emitStatus(session.codex_thread_id, { ...known, cost: { sessionUSD: null, lastTurnUSD: null, knownSessionUSD: 23.85, incomplete: true } }, false);
   assert.equal(await page.locator('#claude-cost').textContent(), 'Session ≥$23.85 (partial)', 'Known partial accounting is labelled, not hidden or presented as a full total');
-  assert.match(await page.locator('#claude-cost').getAttribute('title'), /reset or lost.*At least.*23.85/);
+  assert.match(await page.locator('#claude-cost').getAttribute('title'), /reset or lost.*Historical lower bound: at least \$23\.85 USD/);
   await assertFits();
   await emitStatus(session.codex_thread_id, { ...known, cost: { sessionUSD: 999, lastTurnUSD: 1, incomplete: true } }, false);
   assert.equal(await page.locator('#claude-cost').textContent(), 'Session incomplete', 'Incomplete accounting never becomes an exact cost without lower-bound evidence');
