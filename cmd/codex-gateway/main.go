@@ -168,6 +168,10 @@ func run(args []string, logger *slog.Logger) error {
 		if err != nil {
 			return errors.New("could not load audio settings; check gateway audio state and permissions")
 		}
+		liveVoice, err := audio.NewLiveVoice(filepath.Join(filepath.Dir(cfg.DatabasePath), "audio", "live"))
+		if err != nil {
+			logger.Warn("Live voice unavailable", "error", err)
+		}
 		executable, err := os.Executable()
 		if err != nil {
 			return errors.New("could not locate the gateway speech helper")
@@ -199,7 +203,7 @@ func run(args []string, logger *slog.Logger) error {
 		bots.SetBotNameRedactor(redactor)
 		console, err := admin.New(store, admin.Config{Origin: cfg.PublicBaseURL, BotAPI: api, TelegramBots: bots,
 			BotUsername: cfg.Secrets.BotName, AllowedUserCount: len(cfg.AllowedUserIDs),
-			AllowedChatCount: len(cfg.AllowedChatIDs), Redactor: redactor, WebUI: hub, Audio: audioSettings})
+			AllowedChatCount: len(cfg.AllowedChatIDs), Redactor: redactor, WebUI: hub, Audio: audioSettings, LiveVoice: liveVoice})
 		if err != nil {
 			return err
 		}

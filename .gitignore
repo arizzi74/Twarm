@@ -1,4 +1,5 @@
 .botsecrets
+/.secrets
 .env
 *.env
 !*.env.example

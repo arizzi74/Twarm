@@ -8,7 +8,7 @@
   // iPad can identify as a Mac, and browser tabs need no additional clearance.
   document.documentElement.classList.toggle('ios-home-screen', navigator.standalone === true && navigator.maxTouchPoints > 0);
   const state = { sessions: [], workers: [], runtimes: [], selected: null, socket: null, generation: 0, authGeneration: 0, sequence: 0, pending: new Map(), drafts: new Map(), positions: new Map(), items: new Map(), questions: new Map(), models: [], turn: null, connected: false, stopped: false, attempts: 0, timer: null, loading: false, cursor: null, queuedEvents: [], submitting: false, renderTimer: null, authenticated: false, refreshing: false, refreshTimer: null };
-  let commandUI = null, notificationUI = null, sessionAuth = null, rawView = false, gatewayCommandAbort = null;
+  let commandUI = null, notificationUI = null, voiceUI = null, sessionAuth = null, rawView = false, gatewayCommandAbort = null;
   let authRestore = null, restoringPosition = false, uncertainSend = false;
   let draftRecovery = null, recoveredDrafts = null, draftSaveTimer = null, draftDirty = false;
   const uncertainDrafts = new Set();
@@ -606,6 +606,7 @@
     showSessions(false);
     const dialog = $('settings-dialog');
     if (!dialog.open) dialog.showModal();
+    voiceUI?.openSettings();
     $('open-settings').setAttribute('aria-expanded', 'true');
     $('close-settings').focus({ preventScroll: true });
   }
@@ -1017,7 +1018,9 @@
     if (claude) renderClaudeStatus();
     $('stop').hidden = !state.turn;
     $('stop').disabled = !available;
-    $('attach-image').disabled = !state.selected || state.submitting || !!attachment;
+    $('attach-image').disabled = !state.selected || state.submitting || (!!attachment && !voiceUI?.enabled());
+    $('upload-file').disabled = $('upload-photo').disabled = $('capture-photo').disabled = !!attachment;
+    $('start-live-voice').disabled = !!voiceUI?.active();
     $('remove-file').disabled = state.submitting;
     $('remove-image').disabled = state.submitting;
     $('activity').hidden = !state.turn;
@@ -1196,6 +1199,7 @@
   }
   function expire() { if (sessionAuth) sessionAuth.expire('expired'); else lockAuthentication('expired'); }
   function lockAuthentication(reason) {
+    voiceUI?.reset();
     captureAuthPosition();
     if (['logout', 'revoked'].includes(reason)) {
       authRestore = null; uncertainSend = false; uncertainDrafts.clear();
@@ -2117,6 +2121,8 @@
     if (sessionUUID.test(session.session_id)) notificationLocation(session.session_id);
     const revealed = revealWorkerSessions(session);
     if (state.selected?.session_id === session.session_id && state.connected) { if (revealed) renderSessions(); return; }
+    if (state.selected?.session_id !== session.session_id) voiceUI?.stop();
+    closeAddMenu();
     window.CodexDiagrams?.clear();
     commandUI?.sessionChanged();
     if (state.selected) { saveDraft(); state.positions.set(state.selected.session_id, { top: $('transcript').scrollTop, bottom: atBottom() }); }
@@ -2823,6 +2829,10 @@
       if (!state.turn || state.turn === turn.id) state.turn = null;
       ingestTurn(turn); rememberTurns([turn]);
       for (const item of state.items.values()) if (item._turn === turn.id) { item._complete = true; item._terminalTurnStatus = turn.status; }
+      if (voiceUI?.active()) {
+        const final = [...state.items.values()].reverse().find(item => item._turn === turn.id && item.type === 'agentMessage' && item.phase !== 'commentary');
+        voiceUI.turnCompleted(turn.id, turn.status, final ? clean(itemText(final)) : '');
+      }
 
       if (p.turn?.error) rememberSessionError(state.selected?.session_id, p.turn.error.message || 'The turn failed.', turn.id);
       else if (['completed', 'interrupted'].includes(p.turn?.status)) recoverNotice('retry:' + (p.turn?.id || p.turnId));
@@ -3107,6 +3117,44 @@
     return JSON.stringify([session.session_id, session.worker_id, session.runtime_id, session.runtime_generation ?? runtime?.generation,
       session.codex_thread_id, session.cwd, resumedThread?.id, resumedThread?.cwd]);
   }
+  async function dispatchVoicePrompt(sessionId, text, signal) {
+    const generation = state.generation;
+    const current = () => !signal.aborted && generation === state.generation && state.authenticated &&
+      state.connected && !state.loading && state.selected?.session_id === sessionId;
+    if (!current() || state.submitting || commandUI?.pending) {
+      return { status: 'unavailable', message: 'The coding session is not ready for a voice request.' };
+    }
+    const label = agentLabel();
+    const steerTurn = state.turn;
+    const params = { threadId: state.selected.codex_thread_id, input: [{ type: 'text', text }] };
+    state.submitting = true;
+    updateControls();
+    try {
+      if (capacityRetryTask?.sessionID === sessionId && !await cancelCapacityRetry()) {
+        return { status: 'unavailable', message: 'Cancel the pending capacity retry before sending a voice request.' };
+      }
+      if (!current()) return { status: 'unavailable', message: 'The coding session connection changed before the request was sent.' };
+      dismissSessionError(sessionId);
+      const result = steerTurn ? await rpc('turn/steer', { ...params, expectedTurnId: steerTurn }) : await rpc('turn/start', params);
+      if (current()) {
+        const observedStatus = turnTimes.get(result?.turn?.id)?.status;
+        if (result?.turn?.id && (!observedStatus || observedStatus === 'inProgress')) {
+          state.turn = result.turn.id;
+          ingestTurn(result.turn);
+        }
+        if (steerTurn) queuedSteer(steerTurn);
+      }
+      const message = result?.queued ? 'Request queued for ' + label + '.' :
+        steerTurn ? 'Request sent to the running ' + label + ' turn.' : 'Request sent to ' + label + '.';
+      return { status: result?.queued ? 'queued' : 'sent', message, turnId: result?.turn?.id };
+    } catch (error) {
+      if (error.rpcResponse) return { status: 'rejected', message: label + ' rejected the voice request. Check the coding session before trying again.' };
+      return { status: 'unknown', message: 'Request delivery could not be confirmed. Check the coding session before trying again.' };
+    } finally {
+      if (generation === state.generation) { state.submitting = false; updateControls(); }
+    }
+  }
+
   async function send(event) {
     event.preventDefault();
     let text = $('prompt').value.trim();
@@ -3253,6 +3301,8 @@
     } finally { if (generation === state.generation) { loadingOlder = false; $('older').disabled = false; } }
   }
   function disconnect() {
+    voiceUI?.stop();
+    closeAddMenu();
     saveDraft(); commandUI?.sessionChanged(); state.stopped = true; state.generation++;
     closeSocket(); disableQuestions(); connection('disconnected', 'Disconnected. Running work continues; your draft is kept.'); updateControls();
   }
@@ -3468,7 +3518,49 @@
   $('prompt').addEventListener('input', () => { uncertainDrafts.delete(state.selected?.session_id); saveDraft(); commandUI.changed(); });
   $('prompt').addEventListener('keydown', event => { if (commandUI.keydown(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !matchMedia('(pointer: coarse)').matches) { event.preventDefault(); if (!$('send').disabled) $('composer').requestSubmit(); } });
   $('composer').addEventListener('submit', send);
-  $('attach-image').addEventListener('click', () => { attachmentPickerSession = { id: state.selected?.session_id, generation: state.generation }; $('image-file').click(); });
+  voiceUI = window.TwarmLiveVoice?.create({
+    context: () => ({ sessionId: state.selected?.session_id, authGeneration: state.authGeneration,
+      authenticated: state.authenticated, connected: state.connected && !state.loading, label: agentLabel() }),
+    expire, ensureFresh: () => sessionAuth.ensureFresh(), dispatch: dispatchVoicePrompt,
+    openSettings, updateControls, notice,
+  });
+  const mobileAttachments = !!navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+    (navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse) and (hover: none)').matches);
+  $('upload-photo').hidden = $('capture-photo').hidden = !mobileAttachments;
+  function closeAddMenu(restoreFocus = false) {
+    $('composer-add-menu').hidden = true;
+    $('attach-image').setAttribute('aria-expanded', 'false');
+    if (restoreFocus) $('attach-image').focus({ preventScroll: true });
+  }
+  $('attach-image').addEventListener('click', () => {
+    const menu = $('composer-add-menu');
+    if (!menu.hidden) { closeAddMenu(); return; }
+    menu.hidden = false;
+    $('attach-image').setAttribute('aria-expanded', 'true');
+    menu.querySelector('button:not(:disabled):not([hidden])')?.focus({ preventScroll: true });
+  });
+  function chooseAttachment(photo, camera) {
+    closeAddMenu(true);
+    const picker = $('image-file');
+    if (photo) picker.accept = 'image/*'; else picker.removeAttribute('accept');
+    if (camera) picker.setAttribute('capture', 'environment'); else picker.removeAttribute('capture');
+    attachmentPickerSession = { id: state.selected?.session_id, generation: state.generation };
+    picker.click();
+  }
+  $('upload-file').addEventListener('click', () => chooseAttachment(false, false));
+  $('upload-photo').addEventListener('click', () => chooseAttachment(true, false));
+  $('capture-photo').addEventListener('click', () => chooseAttachment(true, true));
+  $('start-live-voice').addEventListener('click', () => {
+    closeAddMenu(true);
+    voiceUI?.start();
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.composer-add')) closeAddMenu();
+  });
+  $('composer-add-menu').addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); closeAddMenu(true); }
+  });
   $('image-file').addEventListener('change', () => {
     const file = $('image-file').files[0]; $('image-file').value = '';
     if (attachmentPickerSession?.id === state.selected?.session_id && attachmentPickerSession.generation === state.generation) attachFile(file, attachmentPickerSession.id);
@@ -3625,6 +3717,7 @@
     onBeforeRotate: () => {
       if (logoutPending) throw new Error('Log out is in progress. Wait before signing in again.');
       if (!state.authenticated) return;
+      voiceUI?.stop();
       captureAuthPosition(); saveDraft();
       authRotationPending = true;
       renderLogout();
@@ -3653,6 +3746,7 @@
       resetInventory();
       closeSocket(); closeActivity();
       state.authenticated = true; state.stopped = false;
+      voiceUI?.loadSettings();
       renderLogout();
       recoverSessionOperations(authenticatedSession?.owner_id || '');
       resumeSessionCreationRequests();

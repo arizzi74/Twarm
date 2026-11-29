@@ -45,6 +45,7 @@ type Config struct {
 	Redactor         *auth.Redactor
 	WebUI            *gateway.Hub
 	Audio            *audio.Manager
+	LiveVoice        *audio.LiveVoice
 	RuntimeSettings  WorkerRuntimeSettingsManager
 }
 
@@ -64,6 +65,8 @@ type Server struct {
 	shellReads      *httpguard.Limiter
 	webui           *gateway.Hub
 	audio           *audio.Manager
+	liveVoice       *audio.LiveVoice
+	liveVoiceCalls  *httpguard.Limiter
 	runtimeSettings WorkerRuntimeSettingsManager
 }
 
@@ -94,6 +97,8 @@ func New(store *registry.Store, cfg Config) (*Server, error) {
 	s.redactor = cfg.Redactor
 	s.webui = cfg.WebUI
 	s.audio = cfg.Audio
+	s.liveVoice = cfg.LiveVoice
+	s.liveVoiceCalls = httpguard.NewLimiter(8, 30, time.Minute)
 	s.runtimeSettings = cfg.RuntimeSettings
 	if s.runtimeSettings == nil && cfg.WebUI != nil {
 		s.runtimeSettings = cfg.WebUI

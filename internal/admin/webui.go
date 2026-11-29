@@ -41,6 +41,7 @@ func (s *Server) webuiRoutes() {
 		{"webui-commands.js", "application/javascript; charset=utf-8"},
 		{"webui-command-ui.js", "application/javascript; charset=utf-8"},
 		{"webui-drafts.js", "application/javascript; charset=utf-8"},
+		{"webui-live-voice.js", "application/javascript; charset=utf-8"},
 	} {
 		s.mux.HandleFunc("/tgw/webui/static/"+asset.name, func(w http.ResponseWriter, r *http.Request) {
 			serveAsset(w, r, "static/"+asset.name, asset.contentType)
@@ -61,6 +62,9 @@ func (s *Server) webuiRoutes() {
 	s.mux.HandleFunc("/tgw/api/v1/webui/activity", s.webuiActivity)
 	s.mux.HandleFunc("/tgw/api/v1/webui/telegram-bots", s.webuiTelegramBots)
 	s.mux.HandleFunc("/tgw/api/v1/webui/files", s.webuiFile)
+	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/settings", s.liveVoiceSettings)
+	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/models", s.liveVoiceModels)
+	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/calls", s.liveVoiceCall)
 }
 
 func (s *Server) webuiDiagramRenderer(w http.ResponseWriter, r *http.Request) {
@@ -104,6 +108,7 @@ func (s *Server) webuiPage(w http.ResponseWriter, r *http.Request) {
 	// Local attachment previews use revocable blob URLs; keep remote and data
 	// images disallowed, and leave the admin console policy unchanged.
 	w.Header().Set("Content-Security-Policy", w.Header().Get("Content-Security-Policy")+"; img-src 'self' blob:; worker-src 'self'; manifest-src 'self'")
+	w.Header().Set("Permissions-Policy", "microphone=(self), speaker-selection=(self)")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(page)
 }

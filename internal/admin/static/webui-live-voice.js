@@ -1,0 +1,503 @@
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const api = '/tgw/api/v1/webui/live-voice/';
+  const stopMedia = stream => stream?.getTracks().forEach(track => track.stop());
+  const supported = () => !!(navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection);
+
+  function waitForICE(peer, signal) {
+    if (peer.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => finish(new Error('Voice chat could not prepare the connection. Check your network and try again.')), 10000);
+      function finish(error) {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', abort);
+        peer.removeEventListener('icegatheringstatechange', ready);
+        if (error) reject(error); else resolve();
+      }
+      function ready() { if (peer.iceGatheringState === 'complete') finish(); }
+      function abort() { finish(signal.reason); }
+      peer.addEventListener('icegatheringstatechange', ready);
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort(); else ready();
+    });
+  }
+
+  function drawWave(canvas, meter, color) {
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const { width, height } = canvas;
+    context.clearRect(0, 0, width, height);
+    context.beginPath();
+    context.strokeStyle = color;
+    context.lineWidth = 2;
+    if (meter) meter.analyser.getByteTimeDomainData(meter.samples);
+    for (let x = 0; x < width; x++) {
+      const sample = meter?.samples[Math.floor(x * meter.samples.length / width)] ?? 128;
+      const y = height / 2 + (sample - 128) * height / 155;
+      if (x === 0) context.moveTo(x, y); else context.lineTo(x, y);
+    }
+    context.stroke();
+  }
+
+  function create(adapter) {
+    const player = $('live-voice-audio');
+    const enable = $('live-voice-enabled'), key = $('live-voice-key'), model = $('live-voice-model');
+    const models = $('live-voice-models'), save = $('live-voice-save');
+    const input = $('live-voice-input'), output = $('live-voice-output');
+    let settings = null, settingsRead = null, busy = false, call = null;
+
+    async function request(path, { data, signal } = {}) {
+      const { authGeneration } = adapter.context();
+      const options = { credentials: 'same-origin', cache: 'no-store', signal: signal || AbortSignal.timeout(23000) };
+      if (data) {
+        options.method = 'POST';
+        options.headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': window.CodexSessionAuth.cookie('__Host-telegramgw-csrf') };
+        options.body = JSON.stringify(data);
+      }
+      const response = await fetch(api + path, options);
+      if (response.status === 401 && authGeneration === adapter.context().authGeneration) adapter.expire();
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.message || 'Live voice request failed. Check your connection and try again.');
+      return body;
+    }
+
+    function settingMessage(text) { $('live-voice-settings-message').textContent = text; }
+    function callMessage(text) {
+      $('live-voice-message').textContent = text;
+      $('live-voice-message').hidden = !text;
+    }
+    function phase(text) { $('live-voice-state').textContent = text; }
+    function chooseModels(choices, previous) {
+      model.replaceChildren(...choices.map(id => new Option(id, id)));
+      model.value = choices.includes(previous) ? previous : (choices[0] || '');
+    }
+    function showSettings() {
+      enable.checked = !!settings?.enabled;
+      chooseModels(settings?.models || [], settings?.model);
+      key.placeholder = settings?.key_saved ? 'Leave blank to keep the saved key' : 'sk-…';
+      settingsControls();
+    }
+    function settingsControls() {
+      const disabled = busy || !!settingsRead?.show || !settings;
+      enable.disabled = disabled;
+      const fields = $('live-voice-settings-options');
+      fields.hidden = !enable.checked;
+      fields.disabled = disabled;
+      save.disabled = disabled;
+      models.disabled = !key.value.trim() && !settings?.key_saved;
+    }
+    function loadSettings(show = false) {
+      if (!adapter.context().authenticated || busy) return;
+      if (settingsRead) {
+        settingsRead.show ||= show;
+        settingsControls();
+        return;
+      }
+      const read = { controller: new AbortController(), show, generation: adapter.context().authGeneration };
+      settingsRead = read;
+      settingsControls();
+      if (show) settingMessage('Loading audio settings…');
+      request('settings', { signal: AbortSignal.any([read.controller.signal, AbortSignal.timeout(10000)]) })
+        .then(value => {
+          if (settingsRead !== read || read.generation !== adapter.context().authGeneration) return;
+          settings = value;
+          if (read.show) { showSettings(); settingMessage(''); }
+          adapter.updateControls();
+        })
+        .catch(error => { if (settingsRead === read && read.show) settingMessage(error.message); })
+        .finally(() => {
+          if (settingsRead !== read) return;
+          settingsRead = null;
+          settingsControls();
+        });
+    }
+    function openSettings() {
+      showSettings();
+      if (!busy) loadSettings(true);
+    }
+    async function checkModels() {
+      if (busy) return;
+      busy = true;
+      settingsControls();
+      settingMessage('Checking OpenAI project access…');
+      try {
+        const { models: available } = await request('models', { data: { api_key: key.value } });
+        if ($('settings-dialog').open) {
+          chooseModels(available, model.value);
+          settingMessage('Choose a model and save your settings.');
+        }
+      } catch (error) {
+        settingMessage(error.message);
+      } finally { busy = false; settingsControls(); }
+    }
+    async function writeSettings(event) {
+      event.preventDefault();
+      if (busy || !settings) return;
+      busy = true;
+      const data = { enabled: enable.checked, model: model.value, api_key: enable.checked ? key.value : '' };
+      settingsControls();
+      settingMessage('Saving audio settings…');
+      try {
+        await adapter.ensureFresh();
+        if (!$('settings-dialog').open) return;
+        settingsRead?.controller.abort();
+        settingsRead = null;
+        settings = await request('settings', { data });
+        key.value = '';
+        showSettings();
+        if (!settings.enabled || call && call.model !== settings.model) stop();
+        adapter.updateControls();
+        settingMessage('Audio settings saved.');
+      } catch (error) {
+        settingMessage(error.message);
+      } finally { busy = false; settingsControls(); }
+    }
+
+    function current(active) {
+      const context = adapter.context();
+      return active === call && !active.ending && context.authenticated &&
+        context.authGeneration === active.authGeneration && context.sessionId === active.sessionId;
+    }
+    function sendEvent(active, type, body = {}) {
+      if (active.channel?.readyState !== 'open') return false;
+      try {
+        active.channel.send(JSON.stringify({ type, event_id: crypto.randomUUID(), ...body }));
+        return true;
+      } catch (_) { return false; }
+    }
+    function release(active) {
+      if (call !== active) return;
+      call = null;
+      active.controller.abort();
+      clearTimeout(active.timer);
+      clearTimeout(active.disconnectTimer);
+      clearTimeout(active.closeTimer);
+      cancelAnimationFrame(active.frame);
+      stopMedia(active.microphone);
+      active.channel?.close();
+      active.peer?.close();
+      active.audio?.close().catch(() => {});
+      player.pause();
+      player.srcObject = null;
+      if (navigator.audioSession && active.systemAudioType !== undefined) {
+        try { navigator.audioSession.type = active.systemAudioType; } catch (_) { /* Platform routing is optional. */ }
+      }
+      $('live-voice').hidden = true;
+      input.disabled = output.disabled = true;
+      $('live-voice-play').hidden = true;
+      adapter.updateControls();
+    }
+    function stop({ immediate = false } = {}) {
+      const active = call;
+      if (!active) return;
+      if (immediate) { release(active); return; }
+      if (active.ending) return;
+      active.ending = true;
+      active.controller.abort();
+      stopMedia(active.microphone);
+      player.pause();
+      if (!sendEvent(active, 'session.close')) { release(active); return; }
+      phase('Ending…');
+      active.closeTimer = setTimeout(() => release(active), 2000);
+    }
+    function fail(active, message) {
+      if (!current(active)) return;
+      stop();
+      adapter.notice(message);
+    }
+    function meter(active, stream, previous) {
+      previous?.source.disconnect();
+      if (!active.audio) return null;
+      try {
+        const source = active.audio.createMediaStreamSource(stream);
+        const analyser = active.audio.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        return { source, analyser, samples: new Uint8Array(analyser.fftSize) };
+      } catch (_) { return null; }
+    }
+    function animate(active) {
+      if (!current(active)) return;
+      drawWave($('live-voice-input-wave'), active.muted ? null : active.inputMeter, '#81d4db');
+      drawWave($('live-voice-output-wave'), active.outputMeter, '#b5f53a');
+      active.frame = requestAnimationFrame(() => animate(active));
+    }
+    async function play(active) {
+      if (!current(active)) return;
+      active.audio?.resume().catch(() => {});
+      try {
+        await player.play();
+        if (current(active)) $('live-voice-play').hidden = true;
+      } catch (_) {
+        if (current(active)) $('live-voice-play').hidden = false;
+      }
+    }
+    function optionList(select, devices, kind, selected) {
+      const known = new Set(['', 'default']);
+      const options = [new Option('System default', '')];
+      for (const device of devices) {
+        if (device.kind !== kind || !device.deviceId || known.has(device.deviceId)) continue;
+        known.add(device.deviceId);
+        options.push(new Option(device.label || (kind === 'audioinput' ? 'Microphone ' : 'Speaker ') + options.length, device.deviceId));
+      }
+      select.replaceChildren(...options);
+      select.value = known.has(selected) && selected !== 'default' ? selected : '';
+    }
+    async function devices(active) {
+      if (!current(active) || !active.microphone || !navigator.mediaDevices.enumerateDevices) return;
+      const version = ++active.deviceVersion;
+      const entries = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      if (!current(active) || version !== active.deviceVersion) return;
+      optionList(input, entries, 'audioinput', active.inputId);
+      input.disabled = active.switchingInput || input.options.length < 2;
+      optionList(output, entries, 'audiooutput', player.sinkId);
+      if (player.setSinkId && navigator.mediaDevices.selectAudioOutput) output.add(new Option('Choose another speaker…', ':choose'));
+      output.disabled = !player.setSinkId || active.switchingOutput || output.options.length < 2;
+      output.title = output.disabled && !active.switchingOutput ? 'Use your device’s audio controls to change speakers.' : '';
+      if (output.disabled && !active.switchingOutput) output.options[0].text = 'System audio settings';
+    }
+    function micConstraints(deviceId = '') {
+      return { audio: { echoCancellation: true, noiseSuppression: true, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) } };
+    }
+    function setMicrophone(active, stream, id = '') {
+      const track = stream.getAudioTracks()[0];
+      track.enabled = !active.muted;
+      active.inputMeter = meter(active, stream, active.inputMeter);
+      stopMedia(active.microphone);
+      active.microphone = stream;
+      active.inputId = id;
+      track.addEventListener('ended', () => {
+        if (current(active) && stream === active.microphone) callMessage('Microphone disconnected. Choose another input.');
+      });
+    }
+    async function changeInput() {
+      const active = call;
+      if (!active?.sender || !current(active) || active.switchingInput) return;
+      active.switchingInput = true;
+      input.disabled = true;
+      const id = input.value;
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(micConstraints(id));
+        if (!current(active)) return;
+        await active.sender.replaceTrack(stream.getAudioTracks()[0]);
+        if (!current(active)) return;
+        setMicrophone(active, stream, id);
+        stream = null;
+        callMessage('');
+      } catch (_) {
+        if (current(active)) callMessage('Could not switch microphones.');
+      } finally {
+        stopMedia(stream);
+        active.switchingInput = false;
+        devices(active);
+      }
+    }
+    async function changeOutput() {
+      const active = call;
+      if (!active || !current(active) || !player.setSinkId || active.switchingOutput) return;
+      active.switchingOutput = true;
+      output.disabled = true;
+      try {
+        const choice = output.value;
+        const id = choice === ':choose' ? (await navigator.mediaDevices.selectAudioOutput()).deviceId : choice;
+        if (!current(active)) return;
+        await player.setSinkId(id);
+        if (!current(active)) return;
+        callMessage('');
+        if (player.srcObject) play(active);
+      } catch (_) {
+        if (current(active)) callMessage('Could not switch speakers. Check your device’s audio controls.');
+      } finally {
+        active.switchingOutput = false;
+        devices(active);
+      }
+    }
+
+    async function delegate(active, item) {
+      if (!current(active) || typeof item?.call_id !== 'string' || active.calls.has(item.call_id)) return;
+      active.calls.add(item.call_id);
+      let result = { status: 'rejected', message: 'The coding request was invalid.' };
+      if (item.name === 'send_to_coding_session' && typeof item.arguments === 'string' && item.arguments.length <= 12000) {
+        let prompt;
+        try { prompt = JSON.parse(item.arguments)?.prompt?.trim(); } catch (_) { /* Incomplete or invalid tool arguments. */ }
+        if (prompt && prompt.length <= 8000) {
+          callMessage('Sending request to ' + active.label + '…');
+          active.dispatching++;
+          try {
+            result = await adapter.dispatch(active.sessionId, prompt, active.controller.signal);
+            if (current(active)) callMessage(result.message);
+          } catch (error) {
+            result = { status: 'failed', message: error.message };
+            if (current(active)) callMessage(error.message);
+          } finally { active.dispatching--; }
+        }
+      }
+      if (!current(active)) return;
+      if (!sendEvent(active, 'response.item.create', { item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify({ status: result.status, message: result.message }) } }) ||
+          !sendEvent(active, 'response.create')) {
+        callMessage('The coding session status could not be delivered to the call.');
+      }
+      if (result.turnId) {
+        active.turns.add(result.turnId);
+        const early = active.completed.get(result.turnId);
+        if (early) reportTurn(active, result.turnId, early);
+      }
+      if (!active.dispatching) active.completed.clear();
+    }
+    function reportTurn(active, id, result) {
+      if (!active.turns.delete(id)) return;
+      active.completed.delete(id);
+      const message = result.status === 'completed' ? active.label + ' finished the request.' : active.label + ' reported that the request ' + (result.status === 'interrupted' ? 'was stopped.' : 'failed.');
+      callMessage(message);
+      const content = result.status === 'completed' && result.text ? message + ' Summarize this coding response for the caller: ' + JSON.stringify(result.text.slice(0, 4000)) : message;
+      sendEvent(active, 'session.commentary.append', { delegation_id: null, content });
+    }
+    function turnCompleted(id, status, text) {
+      const active = call;
+      if (!active || !current(active) || !active.calls.size || !id) return;
+      const result = { status, text };
+      if (active.turns.has(id)) reportTurn(active, id, result);
+      else if (active.dispatching) {
+        // A small response may complete before the prompt RPC acknowledges it.
+        if (active.completed.size >= 4) active.completed.delete(active.completed.keys().next().value);
+        active.completed.set(id, result);
+      }
+    }
+    function handleEvent(active, data) {
+      if (active !== call || typeof data !== 'string') return;
+      let event;
+      try { event = JSON.parse(data); } catch (_) { return; }
+      if (event.type === 'session.closed') { release(active); return; }
+      if (!current(active)) return;
+      if (event.type === 'session.started') {
+        clearTimeout(active.timer);
+        phase('In call');
+        return;
+      }
+      if (event.type === 'response.event' && event.event?.type === 'response.output_item.done' && event.event.item?.type === 'function_call') {
+        delegate(active, event.event.item);
+      } else if (event.type === 'error') {
+        callMessage('OpenAI reported a problem during the call. If audio stops, end the call and try again.');
+      }
+    }
+    async function start() {
+      if (call) return;
+      if (!settings?.enabled) { adapter.openSettings(); return; }
+      if (!supported()) { adapter.notice('Voice chat requires a browser with microphone and WebRTC support.'); return; }
+      const context = adapter.context();
+      if (!context.authenticated || !context.connected || !context.sessionId) { adapter.notice('Connect to a coding session before starting voice chat.'); return; }
+      const active = {
+        ...context, model: settings.model, controller: new AbortController(),
+        calls: new Set(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0,
+      };
+      call = active;
+      adapter.updateControls();
+      $('live-voice').hidden = false;
+      $('live-voice-model-label').textContent = active.model;
+      $('live-voice-mute').disabled = true;
+      $('live-voice-mute').textContent = 'Mute';
+      $('live-voice-mute').setAttribute('aria-pressed', 'false');
+      phase('Requesting microphone…');
+      callMessage('');
+      animate(active);
+
+      try {
+        if (navigator.audioSession) {
+          active.systemAudioType = navigator.audioSession.type;
+          try { navigator.audioSession.type = 'play-and-record'; } catch (_) { /* Platform routing is optional. */ }
+        }
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) {
+          try {
+            active.audio = new AudioContext();
+            active.audio.resume().catch(() => {});
+          } catch (_) { /* Waveforms are optional on browsers without Web Audio. */ }
+        }
+        const microphone = await navigator.mediaDevices.getUserMedia(micConstraints());
+        if (!current(active)) { stopMedia(microphone); return; }
+        setMicrophone(active, microphone);
+        $('live-voice-mute').disabled = false;
+        phase('Connecting…');
+        const peer = new RTCPeerConnection();
+        active.peer = peer;
+        active.sender = peer.addTrack(microphone.getAudioTracks()[0], microphone);
+        active.channel = peer.createDataChannel('oai-events');
+        active.channel.addEventListener('message', event => handleEvent(active, event.data));
+        active.channel.addEventListener('close', () => {
+          if (active.ending) release(active);
+          else fail(active, 'Voice chat disconnected. Start another call to continue.');
+        });
+        peer.addEventListener('track', event => {
+          if (!current(active) || event.track.kind !== 'audio') return;
+          const stream = new MediaStream([event.track]);
+          player.srcObject = stream;
+          active.outputMeter = meter(active, stream, active.outputMeter);
+          play(active);
+        });
+        peer.addEventListener('connectionstatechange', () => {
+          if (!current(active)) return;
+          clearTimeout(active.disconnectTimer);
+          if (peer.connectionState === 'failed' || peer.connectionState === 'closed') fail(active, 'Voice chat disconnected. Start another call to continue.');
+          if (peer.connectionState === 'disconnected') {
+            phase('Reconnecting…');
+            active.disconnectTimer = setTimeout(() => fail(active, 'Voice chat disconnected. Start another call to continue.'), 8000);
+          } else if (peer.connectionState === 'connected' && active.channel.readyState === 'open') phase('In call');
+        });
+        devices(active);
+        await peer.setLocalDescription(await peer.createOffer());
+        await waitForICE(peer, active.controller.signal);
+        if (!current(active)) return;
+        const answer = await request('calls', {
+          data: { session_id: active.sessionId, sdp: peer.localDescription.sdp },
+          signal: AbortSignal.any([active.controller.signal, AbortSignal.timeout(23000)]),
+        });
+        if (!current(active)) return;
+        active.model = answer.model;
+        $('live-voice-model-label').textContent = answer.model;
+        active.timer = setTimeout(() => fail(active, 'Voice chat could not connect. Check your network and try again.'), 12000);
+        await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+      } catch (error) {
+        const message = error.name === 'NotAllowedError' ? 'Allow microphone access to use voice chat.' :
+          error.name === 'NotFoundError' ? 'No microphone is available.' :
+          error.name === 'NotReadableError' ? 'The microphone could not be opened. Check your audio settings.' :
+          error.name === 'TimeoutError' ? 'Voice chat timed out. Try again.' : error.message;
+        fail(active, message || 'Voice chat could not start.');
+      }
+    }
+    function reset() {
+      settingsRead?.controller.abort();
+      settingsRead = null;
+      settings = null;
+      key.value = '';
+      stop({ immediate: true });
+    }
+
+    enable.addEventListener('change', settingsControls);
+    key.addEventListener('input', settingsControls);
+    models.addEventListener('click', checkModels);
+    $('live-voice-settings-form').addEventListener('submit', writeSettings);
+    $('settings-dialog').addEventListener('close', () => { key.value = ''; });
+    $('live-voice-end').addEventListener('click', () => stop());
+    $('live-voice-mute').addEventListener('click', () => {
+      if (!call?.microphone || !current(call)) return;
+      call.muted = !call.muted;
+      for (const track of call.microphone.getAudioTracks()) track.enabled = !call.muted;
+      $('live-voice-mute').textContent = call.muted ? 'Unmute' : 'Mute';
+      $('live-voice-mute').setAttribute('aria-pressed', String(call.muted));
+    });
+    $('live-voice-play').addEventListener('click', () => { if (call) play(call); });
+    input.addEventListener('change', changeInput);
+    output.addEventListener('change', changeOutput);
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (call) devices(call); });
+    window.addEventListener('pagehide', () => {
+      if (call) sendEvent(call, 'session.close');
+      stop({ immediate: true });
+    });
+
+    return { openSettings, loadSettings, enabled: () => !!settings?.enabled, active: () => !!call, start, stop, reset, turnCompleted };
+  }
+
+  window.TwarmLiveVoice = { create };
+})();

@@ -18,7 +18,7 @@ async function setup(browser, mobile) {
     if (url.pathname === '/tgw/api/v1/admin/login/options') return json({ passkey: true, password: false });
     if (url.pathname === '/tgw/api/v1/admin/login/begin') return json({ ceremony_id: 'ceremony', publicKey: { challenge: 'AQID', rpId: 'uploads.test', allowCredentials: [] } });
     if (url.pathname === '/tgw/api/v1/admin/login/finish') return json({ ok: true });
-    if (url.pathname === '/tgw/api/v1/admin/session') return json({ authenticated: true, owner_id: 'owner', session_id: 'login', server_time: new Date().toISOString(), expires_at: new Date(Date.now() + 28800000).toISOString() });
+    if (url.pathname === '/tgw/api/v1/admin/session') return json({ authenticated: true, owner_id: 'owner', session_id: 'login', server_time: new Date().toISOString(), reauthenticated_at: new Date().toISOString(), expires_at: new Date(Date.now() + 28800000).toISOString() });
     if (url.pathname === '/tgw/api/v1/webui/sessions') return json({ sessions: sessions.map(row => ({ ...row, ...targetOverrides[row.session_id] })), runtimes: [{ runtime_id: 'primary', worker_id: 'worker', generation: 1 }] });
     if (url.pathname === '/tgw/api/v1/webui/telegram-bots') return json({ bots: [], revision: 'bots' });
     if (url.pathname === '/tgw/api/v1/webui/push/config') return json({ supported: false, subscribed: false });
@@ -78,6 +78,7 @@ async function setup(browser, mobile) {
           const behavior = window.turnBehavior; window.turnBehavior = '';
           if (behavior === 'reject') { setTimeout(() => reject('Native prompt rejected'), 1); return; }
           if (behavior === 'hold') { window.releaseTurn = () => reply({}); return; }
+          if (behavior === 'voice') result = { turn: { id: 'voice-turn', status: 'inProgress' } };
         }
         setTimeout(() => reply(result), 1);
       }
@@ -96,7 +97,8 @@ async function setup(browser, mobile) {
   const count = method => page.evaluate(method => window.uploadFrames.filter(row => method === 'native' ? ['turn/start', 'turn/steer'].includes(row.method) : row.method === method).length, method);
   const last = method => page.evaluate(method => window.uploadFrames.filter(row => method === 'native' ? ['turn/start', 'turn/steer'].includes(row.method) : row.method === method).at(-1), method);
   const attach = async (name, buffer = Buffer.from([0, 255, 128, 13, 10]), mimeType = 'application/octet-stream') => {
-    const chooserPromise = page.waitForEvent('filechooser'); await page.locator('#attach-image').click();
+    await page.locator('#attach-image').click();
+    const chooserPromise = page.waitForEvent('filechooser'); await page.locator('#upload-file').click();
     await (await chooserPromise).setFiles({ name, mimeType, buffer });
   };
   const transfer = (eventType, name, bytes = [0, 255, 128]) => page.evaluate(({ eventType, name, bytes }) => {
@@ -133,10 +135,143 @@ async function setup(browser, mobile) {
   return { context, page, errors, recoveryRows, targetOverrides, ready, choose, count, last, attach, transfer, pasteImage, sent, rejectedNativePrompt, active };
 }
 
+async function checkVoice(browser, mobile) {
+  const test = await setup(browser, mobile);
+  const { page, context, ready, count, last } = test;
+  const modelList = ['gpt-live-1.1', 'gpt-live-1'];
+  const configuration = { enabled: false, key_saved: false, model: modelList[0], models: modelList };
+  let calls = 0;
+  try {
+    await page.route('**/webui/live-voice/**', async route => {
+      const request = route.request();
+      const action = new URL(request.url()).pathname.split('/').at(-1);
+      if (request.method() === 'POST') assert.equal(request.headers()['x-csrf-token'], 'upload-csrf');
+      let value;
+      if (action === 'settings') {
+        if (request.method() === 'POST') {
+          const data = request.postDataJSON();
+          assert.equal(data.api_key, 'fixture');
+          Object.assign(configuration, { enabled: data.enabled, key_saved: true, model: data.model });
+        }
+        value = configuration;
+      } else if (action === 'models') value = { models: modelList };
+      else {
+        assert.equal(action, 'calls');
+        assert.deepEqual(request.postDataJSON(), { session_id: sessions[0].session_id, sdp: 'v=0 offer' });
+        calls++;
+        value = { id: 'call', model: configuration.model, sdp: 'v=0 answer' };
+      }
+      return route.fulfill({ json: value });
+    });
+    await context.addInitScript(() => {
+      window.voiceTracks = []; window.voiceEvents = [];
+      const records = [{ kind: 'audioinput', deviceId: 'usb-mic', label: 'USB mic' },
+        { kind: 'audiooutput', deviceId: 'headset', label: 'Headset' }];
+      navigator.mediaDevices.enumerateDevices = async () => records;
+      navigator.mediaDevices.getUserMedia = async constraints => {
+        const audio = new AudioContext();
+        const stream = audio.createMediaStreamDestination().stream;
+        const track = stream.getAudioTracks()[0];
+        const stop = track.stop.bind(track);
+        track.stop = () => { stop(); audio.close().catch(() => {}); };
+        window.voiceTracks.push({ track, constraints });
+        return stream;
+      };
+      HTMLMediaElement.prototype.setSinkId = async function (id) { Object.defineProperty(this, 'sinkId', { value: id, configurable: true }); };
+      window.RTCPeerConnection = class extends EventTarget {
+        iceGatheringState = 'complete';
+        createDataChannel() {
+          const dc = new EventTarget();
+          dc.readyState = 'open';
+          dc.close = () => { dc.readyState = 'closed'; };
+          dc.send = raw => {
+            const value = JSON.parse(raw);
+            window.voiceEvents.push(value);
+            if (value.type === 'session.close') dc.emit({ type: 'session.closed' });
+          };
+          dc.emit = value => dc.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(value) }));
+          window.voiceChannel = dc;
+          return dc;
+        }
+        addTrack() { return { replaceTrack: async track => { window.voiceReplaced = track; } }; }
+        async createOffer() { return { type: 'offer', sdp: 'v=0 offer' }; }
+        async setLocalDescription(value) { this.localDescription = value; }
+        async setRemoteDescription(value) {
+          if (value.sdp !== 'v=0 answer') throw new Error('wrong SDP answer');
+          window.voiceChannel.emit({ type: 'session.started' });
+        }
+        close() {}
+      };
+    });
+    await page.reload(); await ready();
+    await page.locator('#attach-image').click();
+    assert.equal(await page.locator('#upload-file').isVisible(), true);
+    assert.equal(await page.locator('#upload-photo').isVisible(), mobile);
+    assert.equal(await page.locator('#capture-photo').isVisible(), mobile);
+    await page.locator('#start-live-voice').click();
+    await page.locator('#live-voice-enabled').check();
+    await page.locator('#live-voice-key').fill('fixture');
+    await page.locator('#live-voice-models').click();
+    await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent.includes('Choose a model'));
+    await page.locator('#live-voice-model').selectOption(modelList[1]);
+    await page.locator('#live-voice-save').click();
+    await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent === 'Audio settings saved.');
+    assert.equal(await page.locator('#live-voice-key').inputValue(), '');
+    await page.locator('#close-settings').click();
+    await page.locator('#prompt').fill('Unsent typed draft');
+    await page.locator('#attach-image').click();
+    await page.locator('#start-live-voice').click();
+    await page.waitForFunction(() => document.querySelector('#live-voice-state').textContent === 'In call');
+    assert.equal(calls, 1);
+    assert.equal(await page.locator('#live-voice-model-label').textContent(), modelList[1]);
+    const panel = await page.locator('#live-voice').boundingBox();
+    const bar = await page.locator('#session-status').boundingBox();
+    assert.ok(panel.y >= bar.y + bar.height && panel.x + panel.width <= (mobile ? 390 : 1280));
+    await page.locator('#live-voice-mute').click();
+    await page.locator('#live-voice-input').selectOption('usb-mic');
+    await page.waitForFunction(() => window.voiceReplaced && window.voiceTracks[0].track.readyState === 'ended');
+    assert.equal(await page.evaluate(() => window.voiceReplaced.enabled), false, 'Mute persists through microphone changes');
+    await page.locator('#live-voice-output').selectOption('headset');
+    await page.waitForFunction(() => document.querySelector('#live-voice-audio').sinkId === 'headset');
+    await page.evaluate(() => window.voiceChannel.emit({ type: 'session.input_transcript.delta', delta: 'Private voice transcript' }));
+    assert.equal(await count('native'), 0, 'Transcript events are never sent to a coding session');
+    await page.evaluate(() => {
+      const event = { type: 'response.event', event: { type: 'response.output_item.done', item: {
+        type: 'function_call', name: 'send_to_coding_session', call_id: 'explicit', arguments: JSON.stringify({ prompt: 'Count project files.' }),
+      } } };
+      window.turnBehavior = 'voice';
+      window.voiceChannel.emit(event);
+      window.voiceChannel.emit(event);
+    });
+    await page.waitForFunction(() => window.voiceEvents.some(value => value.type === 'response.create'));
+    assert.equal(await count('native'), 1, 'A duplicate delegation is dispatched once');
+    assert.deepEqual((await last('native')).params.input, [{ type: 'text', text: 'Count project files.' }]);
+    assert.equal(await page.locator('#prompt').inputValue(), 'Unsent typed draft');
+    await page.evaluate(() => window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({
+      method: 'turn/completed', params: { threadId: 'thread-0', turn: { id: 'voice-turn', status: 'completed', items: [
+        { type: 'agentMessage', id: 'voice-result', text: 'Three files.' },
+      ] } },
+    }));
+    await page.waitForFunction(() => window.voiceEvents.some(value => value.type === 'session.commentary.append' && value.content.includes('Three files.')));
+    if (mobile) {
+      await page.locator('#show-sessions').click();
+      await page.locator('[data-session-id="' + sessions[1].session_id + '"]').click();
+    } else {
+      await page.locator('#live-voice-end').click();
+    }
+    await page.locator('#live-voice').waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.voiceTracks.every(row => row.track.readyState === 'ended')), true);
+    assert.equal(await page.evaluate(() => window.voiceEvents.filter(value => value.type === 'session.close').length), 1);
+    assert.deepEqual(test.errors, []);
+    console.log('Web UI Live voice checks passed (' + (mobile ? 'mobile' : 'desktop') + ').');
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     for (const mobile of [false, true]) {
+      await checkVoice(browser, mobile);
       const test = await setup(browser, mobile);
       const { page, attach, transfer, sent, rejectedNativePrompt, count, last, active, choose, ready, pasteImage } = test;
       try {

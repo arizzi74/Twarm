@@ -335,7 +335,8 @@ const selected = { session_id: sessionID, codex_thread_id: 'thread', worker_name
       if (await target.locator('#show-sessions').isVisible() && await target.locator('#show-sessions').getAttribute('aria-expanded') !== 'true') await target.locator('#show-sessions').click();
     };
     const attachPrivateFile = async (target, file) => {
-      const chooser = target.waitForEvent('filechooser'); await target.locator('#attach-image').click();
+      await target.locator('#attach-image').click();
+      const chooser = target.waitForEvent('filechooser'); await target.locator('#upload-file').click();
       await (await chooser).setFiles(file);
     };
     const privateState = target => target.evaluate(() => ({

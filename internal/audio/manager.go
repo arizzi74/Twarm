@@ -570,11 +570,16 @@ func readPrivate(path string) ([]byte, error) {
 }
 
 func (m *Manager) save(saved savedSettings) error {
+	return writePrivateJSON(filepath.Join(m.dir, "settings.json"), saved)
+}
+
+func writePrivateJSON(path string, saved any) error {
 	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(m.dir, ".settings-")
+	dirPath := filepath.Dir(path)
+	file, err := os.CreateTemp(dirPath, ".settings-")
 	if err != nil {
 		return err
 	}
@@ -592,12 +597,12 @@ func (m *Manager) save(saved savedSettings) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(file.Name(), filepath.Join(m.dir, "settings.json")); err != nil {
+	if err := os.Rename(file.Name(), path); err != nil {
 		return err
 	}
 	// The rename is the commit point. Keep memory and the committed file in
 	// agreement even on filesystems which cannot sync directory handles.
-	if dir, err := os.Open(m.dir); err == nil {
+	if dir, err := os.Open(dirPath); err == nil {
 		_ = dir.Sync()
 		_ = dir.Close()
 	}
