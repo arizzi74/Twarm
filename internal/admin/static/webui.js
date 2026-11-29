@@ -3117,6 +3117,61 @@
     return JSON.stringify([session.session_id, session.worker_id, session.runtime_id, session.runtime_generation ?? runtime?.generation,
       session.codex_thread_id, session.cwd, resumedThread?.id, resumedThread?.cwd]);
   }
+  async function readVoiceHistory(sessionId, query, signal) {
+    const generation = state.generation;
+    const current = () => !signal.aborted && generation === state.generation && state.authenticated &&
+      state.connected && !state.loading && state.selected?.session_id === sessionId;
+    if (!current()) throw new Error('The coding session connection changed.');
+
+    const threadId = state.selected.codex_thread_id;
+    const keywords = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+(?:[_.-][\p{L}\p{N}]+)*/gu) || [])].slice(0, 8);
+    const messages = [], seen = new Set();
+    let cursor;
+    for (let page = 0; page < 3; page++) {
+      const result = await rpc('thread/items/list', { threadId, limit: 20, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }, 10000);
+      if (!current()) throw new Error('The coding session connection changed.');
+      for (const { item, turnId } of result.data || []) {
+        if (!item?.id || !turnId || seen.has(item.id)) continue;
+        const user = item.type === 'userMessage';
+        if (!user && (item.type !== 'agentMessage' || item.phase === 'commentary' || item.delivery === 'async')) continue;
+        seen.add(item.id);
+        // Exclude non-text inputs and Codex's context wrappers. Assistant
+        // messages carry text separately from tools and attachments.
+        const value = user && Array.isArray(item.content)
+          ? item.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
+          : typeof item.text === 'string' ? item.text : '';
+        const text = clean(user ? promptText(value) : value).trim();
+        if (!text) continue;
+        const lower = text.toLowerCase();
+        const hits = keywords.map(keyword => lower.indexOf(keyword)).filter(index => index !== -1);
+        messages.push({ turnId, user, text, score: hits.length, match: hits.length ? Math.min(...hits) : 0 });
+      }
+      if ((!keywords.length && messages.length >= 6) || typeof result.nextCursor !== 'string' || !result.nextCursor || result.nextCursor === cursor) break;
+      cursor = result.nextCursor;
+    }
+
+    const candidates = messages.map((message, index) => ({ ...message, index }));
+    const selected = keywords.length
+      ? candidates.filter(message => message.score).sort((a, b) => b.score - a.score).slice(0, 6)
+      : candidates.slice(0, 6);
+    if (keywords.length) {
+      // Include the other side of a matching exchange when space permits.
+      for (const match of [...selected]) {
+        if (selected.length === 6) break;
+        const companion = candidates.find(message => message.turnId === match.turnId && message.user !== match.user);
+        if (companion && !selected.includes(companion)) selected.push(companion);
+      }
+    }
+    return selected.sort((a, b) => b.index - a.index).map(message => {
+      const start = Math.max(0, message.match - 180);
+      const text = message.text.slice(start, start + 700);
+      return {
+        role: message.user ? 'user' : 'assistant',
+        text: (start ? '…' : '') + text + (start + text.length < message.text.length ? '…' : ''),
+      };
+    });
+  }
+
   async function dispatchVoicePrompt(sessionId, text, signal) {
     const generation = state.generation;
     const current = () => !signal.aborted && generation === state.generation && state.authenticated &&
@@ -3521,7 +3576,7 @@
   voiceUI = window.TwarmLiveVoice?.create({
     context: () => ({ sessionId: state.selected?.session_id, authGeneration: state.authGeneration,
       authenticated: state.authenticated, connected: state.connected && !state.loading, label: agentLabel() }),
-    expire, ensureFresh: () => sessionAuth.ensureFresh(), dispatch: dispatchVoicePrompt,
+    expire, ensureFresh: () => sessionAuth.ensureFresh(), dispatch: dispatchVoicePrompt, readHistory: readVoiceHistory,
     openSettings, updateControls, notice,
   });
   const mobileAttachments = !!navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||

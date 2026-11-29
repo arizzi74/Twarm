@@ -36,12 +36,24 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 					Model            string
 					Store            *bool
 					SafetyIdentifier string `json:"safety_identifier"`
+					Delegation       struct {
+						Responses struct {
+							Tools []struct{ Name string }
+						}
+					}
 				}
 			}
 			err := json.NewDecoder(r.Body).Decode(&payload)
 			if err != nil || payload.Session.Model != "gpt-live-1.1" || payload.Session.Store == nil || *payload.Session.Store ||
 				payload.Session.SafetyIdentifier != "hashed-owner" || payload.Transport["sdp"] != "v=0\r\n" || payload.Transport["type"] != "webrtc" {
 				t.Fatalf("invalid WebRTC configuration: %+v, %v", payload, err)
+			}
+			tools := payload.Session.Delegation.Responses.Tools
+			if callRequests == 1 && (len(tools) != 1 || tools[0].Name != liveTool) {
+				t.Fatal("the default call exposed tools other than coding delegation")
+			}
+			if callRequests == 2 && (len(tools) != 2 || tools[1].Name != "read_coding_session_history") {
+				t.Fatal("the opted-in call did not expose history lookup")
 			}
 			status = http.StatusCreated
 			result = `{"session":{"id":"live_fixture"},"transport":{"type":"webrtc","sdp":"v=0\r\n"}}`
@@ -54,7 +66,7 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatalf("a disabled call should be rejected, got %v", err)
 	}
 	got, err := voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, Model: models[0], APIKey: key})
-	if err != nil || !got.KeySaved || !reflect.DeepEqual(got.Models, models) {
+	if err != nil || !got.KeySaved || got.HistoryEnabled || !reflect.DeepEqual(got.Models, models) {
 		t.Fatalf("invalid model settings: %+v, %v", got, err)
 	}
 	encoded, err := json.Marshal(got)
@@ -73,7 +85,16 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatal("saved settings did not survive reopening")
 	}
 	call, err := voice.Start(t.Context(), "v=0\r\n", "hashed-owner")
-	if err != nil || call.ID != "live_fixture" || call.SDP != "v=0\r\n" || call.Model != models[0] || callRequests != 1 {
+	if err != nil || call.ID != "live_fixture" || call.SDP != "v=0\r\n" || call.Model != models[0] || call.HistoryEnabled || callRequests != 1 {
 		t.Fatalf("invalid call answer: %+v, %v", call, err)
+	}
+	optIn := true
+	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, HistoryEnabled: &optIn})
+	if err != nil || !got.HistoryEnabled {
+		t.Fatalf("history opt-in was not saved: %+v, %v", got, err)
+	}
+	call, err = voice.Start(t.Context(), "v=0\r\n", "hashed-owner")
+	if err != nil || !call.HistoryEnabled || callRequests != 2 {
+		t.Fatalf("the opted-in call could not read history: %+v, %v", call, err)
 	}
 }

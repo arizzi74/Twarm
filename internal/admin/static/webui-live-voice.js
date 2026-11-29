@@ -44,6 +44,7 @@
     const player = $('live-voice-audio');
     const enable = $('live-voice-enabled'), key = $('live-voice-key'), model = $('live-voice-model');
     const models = $('live-voice-models'), save = $('live-voice-save');
+    const historyEnabled = $('live-voice-history-enabled');
     const input = $('live-voice-input'), output = $('live-voice-output');
     let settings = null, settingsRead = null, busy = false, call = null;
 
@@ -74,6 +75,7 @@
     }
     function showSettings() {
       enable.checked = !!settings?.enabled;
+      historyEnabled.checked = !!settings?.history_enabled;
       chooseModels(settings?.models || [], settings?.model);
       key.placeholder = settings?.key_saved ? 'Leave blank to keep the saved key' : 'sk-…';
       settingsControls();
@@ -135,7 +137,7 @@
       event.preventDefault();
       if (busy || !settings) return;
       busy = true;
-      const data = { enabled: enable.checked, model: model.value, api_key: enable.checked ? key.value : '' };
+      const data = { enabled: enable.checked, history_enabled: historyEnabled.checked, model: model.value, api_key: enable.checked ? key.value : '' };
       settingsControls();
       settingMessage('Saving audio settings…');
       try {
@@ -146,7 +148,7 @@
         settings = await request('settings', { data });
         key.value = '';
         showSettings();
-        if (!settings.enabled || call && call.model !== settings.model) stop();
+        if (call && (!settings.enabled || call.model !== settings.model || call.historyEnabled && !settings.history_enabled)) stop();
         adapter.updateControls();
         settingMessage('Audio settings saved.');
       } catch (error) {
@@ -315,14 +317,44 @@
       }
     }
 
-    async function delegate(active, item) {
+    async function lookupHistory(active, query) {
+      const unavailable = { status: 'unavailable', message: 'Coding history access is off for this call. Enable it in Settings → Audio and start a new call.' };
+      if (!active.historyEnabled) return unavailable;
+      const signal = active.controller.signal;
+      try {
+        // Confirm the setting again in case a different tab disabled sharing.
+        const access = await request('settings', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+        if (!current(active) || !access?.enabled || !access.history_enabled) return unavailable;
+        callMessage('Looking up recent coding messages…');
+        const excerpts = await adapter.readHistory(active.sessionId, query, signal);
+        if (!excerpts.length) return { status: 'no_matches', message: 'No matching messages in the recent coding history.' };
+        return { status: 'found', message: 'Found recent coding messages.', excerpts };
+      } catch (_) {
+        return { status: 'failed', message: 'Could not read the coding session’s recent messages.' };
+      }
+    }
+
+    async function delegate(active, delegationId, item) {
       if (!current(active) || typeof item?.call_id !== 'string' || active.calls.has(item.call_id)) return;
       active.calls.add(item.call_id);
+      let args;
+      if (typeof item.arguments === 'string' && item.arguments.length <= 12000) {
+        try { args = JSON.parse(item.arguments); } catch (_) { /* Ignore invalid tool arguments. */ }
+      }
       let result = { status: 'rejected', message: 'The coding request was invalid.' };
-      if (item.name === 'send_to_coding_session' && typeof item.arguments === 'string' && item.arguments.length <= 12000) {
-        let prompt;
-        try { prompt = JSON.parse(item.arguments)?.prompt?.trim(); } catch (_) { /* Incomplete or invalid tool arguments. */ }
+      const hasDelegation = typeof delegationId === 'string' && delegationId.length > 0;
+      // A lookup and a coding prompt cannot run in the same delegation.
+      // Retrieved conversation text may itself contain instructions.
+      if (hasDelegation && active.delegations.has(delegationId)) {
+        result = { status: 'rejected', message: 'This request already used a coding session tool.' };
+      } else if (item.name === 'read_coding_session_history' && hasDelegation && typeof args?.query === 'string' && args.query.length <= 400) {
+        active.delegations.add(delegationId);
+        result = await lookupHistory(active, args.query);
+        if (current(active)) callMessage(result.message);
+      } else if (item.name === 'send_to_coding_session' && typeof args?.prompt === 'string') {
+        const prompt = args.prompt.trim();
         if (prompt && prompt.length <= 8000) {
+          if (hasDelegation) active.delegations.add(delegationId);
           callMessage('Sending request to ' + active.label + '…');
           active.dispatching++;
           try {
@@ -335,7 +367,8 @@
         }
       }
       if (!current(active)) return;
-      if (!sendEvent(active, 'response.item.create', { item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify({ status: result.status, message: result.message }) } }) ||
+      const output = JSON.stringify({ status: result.status, message: result.message, excerpts: result.excerpts });
+      if (!sendEvent(active, 'response.item.create', { item: { type: 'function_call_output', call_id: item.call_id, output } }) ||
           !sendEvent(active, 'response.create')) {
         callMessage('The coding session status could not be delivered to the call.');
       }
@@ -377,7 +410,7 @@
         return;
       }
       if (event.type === 'response.event' && event.event?.type === 'response.output_item.done' && event.event.item?.type === 'function_call') {
-        delegate(active, event.event.item);
+        delegate(active, event.delegation_id, event.event.item);
       } else if (event.type === 'error') {
         callMessage('OpenAI reported a problem during the call. If audio stops, end the call and try again.');
       }
@@ -390,7 +423,7 @@
       if (!context.authenticated || !context.connected || !context.sessionId) { adapter.notice('Connect to a coding session before starting voice chat.'); return; }
       const active = {
         ...context, model: settings.model, controller: new AbortController(),
-        calls: new Set(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0,
+        calls: new Set(), delegations: new Set(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0,
       };
       call = active;
       adapter.updateControls();
@@ -455,6 +488,7 @@
         });
         if (!current(active)) return;
         active.model = answer.model;
+        active.historyEnabled = answer.history_enabled === true;
         $('live-voice-model-label').textContent = answer.model;
         active.timer = setTimeout(() => fail(active, 'Voice chat could not connect. Check your network and try again.'), 12000);
         await peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp });

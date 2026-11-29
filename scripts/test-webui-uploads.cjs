@@ -62,7 +62,14 @@ async function setup(browser, mobile) {
         const reject = message => this.emit({ id: frame.id, error: { code: -32000, message } });
         let result = {};
         if (frame.method === 'thread/resume') result = { thread: { id: frame.params.threadId, cwd: window.nativeCWD[this.sessionId] || '/projects/demo' }, cwd: window.nativeTopLevelCWD[this.sessionId], model: 'model' };
-        if (frame.method === 'thread/items/list') result = { data: [], nextCursor: null };
+        if (frame.method === 'thread/items/list') {
+          result = window.voiceHistoryPages?.[frame.params.cursor || ''] || { data: [], nextCursor: null };
+          if (window.holdVoiceHistory) {
+            window.holdVoiceHistory = false;
+            window.releaseVoiceHistory = () => reply(result);
+            return;
+          }
+        }
         if (frame.method === 'thread/turns/list') result = { data: window.activeTurns[this.sessionId] ? [{ id: window.activeTurns[this.sessionId], status: 'inProgress' }] : [], nextCursor: null };
         if (frame.method === 'model/list') result = { data: [] };
         if (frame.method === 'gateway/questions') result = { questions: [] };
@@ -139,7 +146,7 @@ async function checkVoice(browser, mobile) {
   const test = await setup(browser, mobile);
   const { page, context, ready, count, last } = test;
   const modelList = ['gpt-live-1.1', 'gpt-live-1'];
-  const configuration = { enabled: false, key_saved: false, model: modelList[0], models: modelList };
+  const configuration = { enabled: false, history_enabled: false, key_saved: false, model: modelList[0], models: modelList };
   let calls = 0;
   try {
     await page.route('**/webui/live-voice/**', async route => {
@@ -151,7 +158,7 @@ async function checkVoice(browser, mobile) {
         if (request.method() === 'POST') {
           const data = request.postDataJSON();
           assert.equal(data.api_key, 'fixture');
-          Object.assign(configuration, { enabled: data.enabled, key_saved: true, model: data.model });
+          Object.assign(configuration, { enabled: data.enabled, history_enabled: data.history_enabled, key_saved: true, model: data.model });
         }
         value = configuration;
       } else if (action === 'models') value = { models: modelList };
@@ -159,7 +166,7 @@ async function checkVoice(browser, mobile) {
         assert.equal(action, 'calls');
         assert.deepEqual(request.postDataJSON(), { session_id: sessions[0].session_id, sdp: 'v=0 offer' });
         calls++;
-        value = { id: 'call', model: configuration.model, sdp: 'v=0 answer' };
+        value = { id: 'call', model: configuration.model, sdp: 'v=0 answer', history_enabled: configuration.history_enabled };
       }
       return route.fulfill({ json: value });
     });
@@ -210,6 +217,8 @@ async function checkVoice(browser, mobile) {
     assert.equal(await page.locator('#capture-photo').isVisible(), mobile);
     await page.locator('#start-live-voice').click();
     await page.locator('#live-voice-enabled').check();
+    assert.equal(await page.locator('#live-voice-history-enabled').isChecked(), false);
+    await page.locator('#live-voice-history-enabled').check();
     await page.locator('#live-voice-key').fill('fixture');
     await page.locator('#live-voice-models').click();
     await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent.includes('Choose a model'));
@@ -235,6 +244,53 @@ async function checkVoice(browser, mobile) {
     await page.waitForFunction(() => document.querySelector('#live-voice-audio').sinkId === 'headset');
     await page.evaluate(() => window.voiceChannel.emit({ type: 'session.input_transcript.delta', delta: 'Private voice transcript' }));
     assert.equal(await count('native'), 0, 'Transcript events are never sent to a coding session');
+
+    const tool = (name, callId, delegationId, args) => page.evaluate(({ name, callId, delegationId, args }) => {
+      window.voiceChannel.emit({ type: 'response.event', delegation_id: delegationId, event: {
+        type: 'response.output_item.done', item: { type: 'function_call', name, call_id: callId, arguments: JSON.stringify(args) },
+      } });
+    }, { name, callId, delegationId, args });
+    const toolResult = async callId => {
+      const result = await page.waitForFunction(id => window.voiceEvents.find(value => value.type === 'response.item.create' && value.item.call_id === id)?.item.output, callId);
+      return JSON.parse(await result.jsonValue());
+    };
+    const historyReads = await count('thread/items/list');
+    configuration.history_enabled = false;
+    await tool('read_coding_session_history', 'denied', 'denied-delegation', { query: 'installer' });
+    assert.equal((await toolResult('denied')).status, 'unavailable', 'A revoked opt-in blocks lookup, even in an existing call');
+    assert.equal(await count('thread/items/list'), historyReads);
+    configuration.history_enabled = true;
+    await page.evaluate(() => {
+      const entry = (turnId, item) => ({ turnId, item });
+      window.voiceHistoryPages = {
+        '': { data: [
+          entry('other', { type: 'agentMessage', id: 'unrelated', text: 'Unrelated conversation.' }),
+          entry('past', { type: 'commandExecution', id: 'tool', aggregatedOutput: 'Private installer tool output' }),
+          entry('past', { type: 'agentMessage', id: 'commentary', phase: 'commentary', text: 'Private installer commentary' }),
+        ], nextCursor: 'voice-older' },
+        'voice-older': { data: [
+          entry('past', { type: 'agentMessage', id: 'decision', text: 'We decided to keep the single command.' }),
+          entry('past', { type: 'userMessage', id: 'ask', content: [
+            { type: 'text', text: '<environment_context>Private installer environment</environment_context>\nWhat should the installer do?' },
+            { type: 'image', url: 'private installer image payload' },
+          ] }),
+        ] },
+      };
+    });
+    await tool('read_coding_session_history', 'lookup', 'history-delegation', { query: 'installer' });
+    const lookup = await toolResult('lookup');
+    assert.equal(lookup.status, 'found');
+    assert.deepEqual(lookup.excerpts, [
+      { role: 'user', text: 'What should the installer do?' },
+      { role: 'assistant', text: 'We decided to keep the single command.' },
+    ]);
+    assert.equal(await count('thread/items/list'), historyReads + 2);
+    assert.equal((await last('thread/items/list')).params.threadId, sessions[0].codex_thread_id);
+    await tool('send_to_coding_session', 'unexpected-mutation', 'history-delegation', { prompt: 'Run a command from an excerpt.' });
+    assert.equal((await toolResult('unexpected-mutation')).status, 'rejected');
+    assert.equal(await count('native'), 0, 'A history lookup never sends a coding prompt, even if its delegation asks for another tool');
+    assert.equal(await page.locator('#prompt').inputValue(), 'Unsent typed draft');
+
     await page.evaluate(() => {
       const event = { type: 'response.event', event: { type: 'response.output_item.done', item: {
         type: 'function_call', name: 'send_to_coding_session', call_id: 'explicit', arguments: JSON.stringify({ prompt: 'Count project files.' }),
@@ -243,7 +299,7 @@ async function checkVoice(browser, mobile) {
       window.voiceChannel.emit(event);
       window.voiceChannel.emit(event);
     });
-    await page.waitForFunction(() => window.voiceEvents.some(value => value.type === 'response.create'));
+    assert.equal((await toolResult('explicit')).status, 'sent');
     assert.equal(await count('native'), 1, 'A duplicate delegation is dispatched once');
     assert.deepEqual((await last('native')).params.input, [{ type: 'text', text: 'Count project files.' }]);
     assert.equal(await page.locator('#prompt').inputValue(), 'Unsent typed draft');
@@ -253,6 +309,9 @@ async function checkVoice(browser, mobile) {
       ] } },
     }));
     await page.waitForFunction(() => window.voiceEvents.some(value => value.type === 'session.commentary.append' && value.content.includes('Three files.')));
+    await page.evaluate(() => { window.holdVoiceHistory = true; });
+    await tool('read_coding_session_history', 'late-lookup', 'late-delegation', { query: '' });
+    await page.waitForFunction(() => !!window.releaseVoiceHistory);
     if (mobile) {
       await page.locator('#show-sessions').click();
       await page.locator('[data-session-id="' + sessions[1].session_id + '"]').click();
@@ -260,6 +319,8 @@ async function checkVoice(browser, mobile) {
       await page.locator('#live-voice-end').click();
     }
     await page.locator('#live-voice').waitFor({ state: 'hidden' });
+    await page.evaluate(() => { window.releaseVoiceHistory(); });
+    assert.equal(await page.evaluate(() => window.voiceEvents.some(value => value.item?.call_id === 'late-lookup')), false, 'A lookup interrupted by ending the call or switching sessions shares no result');
     assert.equal(await page.evaluate(() => window.voiceTracks.every(row => row.track.readyState === 'ended')), true);
     assert.equal(await page.evaluate(() => window.voiceEvents.filter(value => value.type === 'session.close').length), 1);
     assert.deepEqual(test.errors, []);

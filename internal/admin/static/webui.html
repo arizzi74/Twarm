@@ -149,6 +149,8 @@
           <select id="live-voice-model"></select>
           <button id="live-voice-models" type="button" class="quiet">Check available models</button>
           <p class="small muted">Call audio goes to OpenAI and uses your project’s API billing.</p>
+          <label class="live-voice-enable"><input id="live-voice-history-enabled" type="checkbox" aria-describedby="live-voice-history-help"> Allow Live voice to read coding history</label>
+          <p id="live-voice-history-help" class="small muted">When you ask about the open session, Twarm can share excerpts from recent messages with OpenAI.</p>
         </fieldset>
         <button id="live-voice-save" type="submit" class="quiet" disabled>Save audio settings</button>
         <p id="live-voice-settings-message" class="small muted" role="status"></p>
