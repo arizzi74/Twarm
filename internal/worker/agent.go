@@ -26,6 +26,7 @@ type Agent struct {
 	restartWorker     func(context.Context, protocol.Command) error
 	historySource     func(context.Context, string) (webUIHistorySource, error)
 	webHistory        webUIHistoryCache
+	webConversation   webUIHistoryCache
 	webHistoryTiming  chan struct{}
 	updateMu          sync.RWMutex
 	update            *updateState
@@ -384,6 +385,7 @@ func (a *Agent) onEvent(runtime protocol.Runtime, event codexadapter.Event) {
 	if event.Method == "thread/history/recovered" {
 		if event.ThreadID != "" {
 			a.webHistory.forgetSession(runtime.ID, event.ThreadID)
+			a.webConversation.forgetSession(runtime.ID, event.ThreadID)
 		}
 		return
 	}

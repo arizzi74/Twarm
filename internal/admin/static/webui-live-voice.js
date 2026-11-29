@@ -45,6 +45,7 @@
     const enable = $('live-voice-enabled'), key = $('live-voice-key'), model = $('live-voice-model');
     const models = $('live-voice-models'), save = $('live-voice-save');
     const historyEnabled = $('live-voice-history-enabled');
+    const matchSessionLanguage = $('live-voice-match-language');
     const input = $('live-voice-input'), output = $('live-voice-output');
     let settings = null, settingsRead = null, busy = false, call = null;
 
@@ -76,6 +77,7 @@
     function showSettings() {
       enable.checked = !!settings?.enabled;
       historyEnabled.checked = !!settings?.history_enabled;
+      matchSessionLanguage.checked = !!settings?.match_session_language;
       chooseModels(settings?.models || [], settings?.model);
       key.placeholder = settings?.key_saved ? 'Leave blank to keep the saved key' : 'sk-…';
       settingsControls();
@@ -137,7 +139,10 @@
       event.preventDefault();
       if (busy || !settings) return;
       busy = true;
-      const data = { enabled: enable.checked, history_enabled: historyEnabled.checked, model: model.value, api_key: enable.checked ? key.value : '' };
+      const data = {
+        enabled: enable.checked, history_enabled: historyEnabled.checked, match_session_language: matchSessionLanguage.checked,
+        model: model.value, api_key: enable.checked ? key.value : '',
+      };
       settingsControls();
       settingMessage('Saving audio settings…');
       try {
@@ -334,6 +339,28 @@
       }
     }
 
+    async function prepareCodingPrompt(active, prompt) {
+      const signal = active.controller.signal;
+      const access = await request('settings', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+      if (!current(active) || !access?.enabled) throw new Error('Live voice is unavailable.');
+      if (!access.match_session_language) return prompt;
+
+      callMessage('Matching the coding session’s language…');
+      const excerpts = await adapter.readHistory(active.sessionId, '', signal);
+      if (!current(active)) throw new Error('The coding session connection changed.');
+      const samples = excerpts.map(({ role, text }) => ({ role, text: Array.from(text).slice(0, 400).join('') }))
+        .filter(sample => /\p{L}/u.test(sample.text));
+      if (!samples.length) return prompt;
+      const result = await request('coding-prompt', {
+        data: { session_id: active.sessionId, prompt, samples },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+      });
+      if (typeof result?.prompt !== 'string' || !result.prompt.trim()) {
+        throw new Error('Could not prepare the request in the coding session’s language.');
+      }
+      return result.prompt;
+    }
+
     async function delegate(active, delegationId, item) {
       if (!current(active) || typeof item?.call_id !== 'string' || active.calls.has(item.call_id)) return;
       active.calls.add(item.call_id);
@@ -355,15 +382,20 @@
         const prompt = args.prompt.trim();
         if (prompt && prompt.length <= 8000) {
           if (hasDelegation) active.delegations.add(delegationId);
-          callMessage('Sending request to ' + active.label + '…');
-          active.dispatching++;
-          try {
-            result = await adapter.dispatch(active.sessionId, prompt, active.controller.signal);
-            if (current(active)) callMessage(result.message);
-          } catch (error) {
-            result = { status: 'failed', message: error.message };
-            if (current(active)) callMessage(error.message);
-          } finally { active.dispatching--; }
+          if (active.dispatching) {
+            result = { status: 'unavailable', message: 'A voice request is already being prepared or sent.' };
+          } else {
+            active.dispatching++;
+            try {
+              const prepared = await prepareCodingPrompt(active, prompt);
+              if (!current(active)) return;
+              callMessage('Sending request to ' + active.label + '…');
+              result = await adapter.dispatch(active.sessionId, prepared, active.controller.signal);
+            } catch (error) {
+              result = { status: 'failed', message: error.message };
+            } finally { active.dispatching--; }
+          }
+          if (current(active)) callMessage(result.message);
         }
       }
       if (!current(active)) return;

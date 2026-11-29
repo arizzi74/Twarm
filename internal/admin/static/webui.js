@@ -3125,29 +3125,45 @@
 
     const threadId = state.selected.codex_thread_id;
     const keywords = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+(?:[_.-][\p{L}\p{N}]+)*/gu) || [])].slice(0, 8);
-    const messages = [], seen = new Set();
-    let cursor;
-    for (let page = 0; page < 3; page++) {
-      const result = await rpc('thread/items/list', { threadId, limit: 20, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }, 10000);
+    const limit = keywords.length ? 60 : 6;
+    const deadline = performance.now() + 18000;
+    const messages = [], seen = new Set(), cursors = new Set();
+    const historyMethod = 'gateway/history/messages';
+    let method = historyMethod, cursor;
+    while (messages.length < limit && performance.now() < deadline) {
+      const pageSize = method === historyMethod ? Math.min(20, limit - messages.length) : 20;
+      let result;
+      try {
+        result = await rpc(method, { threadId, limit: pageSize, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }, Math.max(1, deadline - performance.now()));
+      } catch (error) {
+        // Gateway and worker updates may install at different times.
+        if (!current() || method !== historyMethod || cursor || !error.rpcResponse || error.message !== 'This app-server method is not available in the web UI.') throw error;
+        method = 'thread/items/list';
+        continue;
+      }
       if (!current()) throw new Error('The coding session connection changed.');
       for (const { item, turnId } of result.data || []) {
-        if (!item?.id || !turnId || seen.has(item.id)) continue;
+        if (messages.length === limit) break;
+        if (!item?.id || !turnId || item.displayNotice) continue;
+        const id = turnId + '\0' + item.id;
+        if (seen.has(id)) continue;
         const user = item.type === 'userMessage';
-        if (!user && (item.type !== 'agentMessage' || item.phase === 'commentary' || item.delivery === 'async')) continue;
-        seen.add(item.id);
-        // Exclude non-text inputs and Codex's context wrappers. Assistant
-        // messages carry text separately from tools and attachments.
+        if (!user && (item.type !== 'agentMessage' || (item.phase && item.phase !== 'final_answer') || item.delivery === 'async')) continue;
+        // Older workers return mixed items. Only text from conversation
+        // entries can contribute to the search or be returned to the call.
         const value = user && Array.isArray(item.content)
           ? item.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
           : typeof item.text === 'string' ? item.text : '';
         const text = clean(user ? promptText(value) : value).trim();
-        if (!text) continue;
+        if (!text || (user && method !== historyMethod && text === '[Image]')) continue;
+        seen.add(id);
         const lower = text.toLowerCase();
         const hits = keywords.map(keyword => lower.indexOf(keyword)).filter(index => index !== -1);
-        messages.push({ turnId, user, text, score: hits.length, match: hits.length ? Math.min(...hits) : 0 });
+        messages.push({ turnId, user, text, truncated: item.truncated === true, score: hits.length, match: hits.length ? Math.min(...hits) : 0 });
       }
-      if ((!keywords.length && messages.length >= 6) || typeof result.nextCursor !== 'string' || !result.nextCursor || result.nextCursor === cursor) break;
+      if (typeof result.nextCursor !== 'string' || !result.nextCursor || cursors.has(result.nextCursor)) break;
       cursor = result.nextCursor;
+      cursors.add(cursor);
     }
 
     const candidates = messages.map((message, index) => ({ ...message, index }));
@@ -3167,7 +3183,7 @@
       const text = message.text.slice(start, start + 700);
       return {
         role: message.user ? 'user' : 'assistant',
-        text: (start ? '…' : '') + text + (start + text.length < message.text.length ? '…' : ''),
+        text: (start ? '…' : '') + text + (message.truncated || start + text.length < message.text.length ? '…' : ''),
       };
     });
   }

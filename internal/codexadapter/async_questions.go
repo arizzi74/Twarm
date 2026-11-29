@@ -100,7 +100,7 @@ func AsyncQuestionAnswer(title, text string, knownTitles ...string) (string, boo
 }
 
 func extractAsyncQuestionAnswer(title, text string, knownTitles []string, matchOnly bool) (string, bool) {
-	text = asyncQuestionPromptText(text)
+	text = ConversationPromptText(text)
 	prefixes := asyncQuestionAnswerPrefixes(title)
 	for offset := 0; offset < len(text); {
 		index, prefix := -1, ""
@@ -145,7 +145,7 @@ func extractAsyncQuestionAnswer(title, text string, knownTitles []string, matchO
 // native quoted-title answer only resolves matching fields instead. Context
 // fragments injected into user-message history are not user submissions.
 func AsyncQuestionInputSupersedes(text string) bool {
-	text = asyncQuestionPromptText(text)
+	text = ConversationPromptText(text)
 	if text == "" {
 		return false
 	}
@@ -158,37 +158,23 @@ func AsyncQuestionInputSupersedes(text string) bool {
 	return true
 }
 
-var asyncExternalContext = regexp.MustCompile(`^<external_([A-Za-z0-9_]+)>`)
+var conversationContextTag = regexp.MustCompile(`^<(user_instructions|environment_context|skill|user_shell_command|turn_aborted|subagent_notification|recommended_plugins|goal_context|external_[a-z0-9_]+)(?:\s[^>]*)?>`)
 var asyncInternalContext = regexp.MustCompile(`^<codex_internal_context source="[a-z][a-z0-9_]*">`)
 
-// asyncQuestionPromptText removes only complete, recognized context wrappers
+// ConversationPromptText removes only complete, recognized context wrappers
 // at the start of input. History may concatenate several text parts, so keep
 // walking those wrappers and retain any actual prompt that follows them.
-func asyncQuestionPromptText(text string) string {
+func ConversationPromptText(text string) string {
 	for {
 		// Keep trailing newlines: even an unanswered native quote remains an
 		// explicit answer-shaped input, never a request to clear every question.
 		text = strings.TrimLeftFunc(text, unicode.IsSpace)
 		lower := strings.ToLower(text)
 		closing := ""
-		for _, pair := range [][2]string{
-			{"# agents.md instructions", "</instructions>"},
-			{"<user_instructions>", "</user_instructions>"},
-			{"<environment_context>", "</environment_context>"},
-			{"<skill>", "</skill>"},
-			{"<user_shell_command>", "</user_shell_command>"},
-			{"<turn_aborted>", "</turn_aborted>"},
-			{"<subagent_notification>", "</subagent_notification>"},
-			{"<recommended_plugins>", "</recommended_plugins>"},
-			{"<goal_context>", "</goal_context>"},
-		} {
-			if strings.HasPrefix(lower, pair[0]) {
-				closing = pair[1]
-				break
-			}
-		}
-		if match := asyncExternalContext.FindStringSubmatch(lower); match != nil {
-			closing = "</external_" + match[1] + ">"
+		if strings.HasPrefix(lower, "# agents.md instructions") {
+			closing = "</instructions>"
+		} else if match := conversationContextTag.FindStringSubmatch(lower); match != nil {
+			closing = "</" + match[1] + ">"
 		} else if asyncInternalContext.MatchString(lower) {
 			closing = "</codex_internal_context>"
 		} else if strings.HasPrefix(lower, "<hook_prompt ") && strings.Contains(strings.SplitN(lower, ">", 2)[0], `hook_run_id="`) {

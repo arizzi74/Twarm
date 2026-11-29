@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/iaia/telegramgw/internal/auth"
+	"github.com/iaia/telegramgw/internal/codexadapter"
 	"github.com/iaia/telegramgw/internal/protocol"
 )
+
+const webUIConversationMethod = "gateway/history/messages"
 
 func (r *webUIRelay) history(rpc webUIRPC) error {
 	r.mu.Lock()
@@ -19,8 +23,11 @@ func (r *webUIRelay) history(rpc webUIRPC) error {
 	if !ok {
 		return errors.New("missing conversation request")
 	}
-	timestamps := make(chan *webUIHistoryTimestampWork, 1)
-	request.timestamps = timestamps
+	var timestamps chan *webUIHistoryTimestampWork
+	if !request.conversation {
+		timestamps = make(chan *webUIHistoryTimestampWork, 1)
+		request.timestamps = timestamps
+	}
 	raw, err := r.historyResult(rpc.ID, request)
 	if err != nil {
 		return err
@@ -58,6 +65,76 @@ func (r *webUIRelay) historyResult(id json.RawMessage, request webUIHistoryReque
 		reply.Error, _ = json.Marshal(map[string]any{"code": -32000, "message": message})
 	}
 	return json.Marshal(reply)
+}
+
+// The voice lookup pages over actual conversation text. Project it before the
+// cache so output, reasoning and attachment bytes never occupy those pages.
+func webUIConversationItems(items []json.RawMessage, redactor *auth.Redactor) ([]json.RawMessage, error) {
+	var messages []json.RawMessage
+	for _, raw := range items {
+		var item struct {
+			ID, Type, Phase, Delivery, DisplayNotice string
+			Text, Content                            json.RawMessage
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, err
+		}
+		if item.ID == "" || len(item.ID) > 512 || item.DisplayNotice != "" {
+			continue
+		}
+		var text string
+		switch item.Type {
+		case "userMessage":
+			var content []struct{ Type, Text string }
+			if len(item.Content) > 0 {
+				if err := json.Unmarshal(item.Content, &content); err != nil {
+					continue
+				}
+			}
+			if content != nil {
+				var parts []string
+				for _, part := range content {
+					if part.Type == "text" {
+						parts = append(parts, codexadapter.ConversationPromptText(part.Text))
+					}
+				}
+				text = strings.Join(parts, "\n")
+			} else {
+				_ = json.Unmarshal(item.Text, &text)
+			}
+			text = codexadapter.ConversationPromptText(text)
+		case "agentMessage":
+			if item.Delivery == "async" || (item.Phase != "" && item.Phase != "final_answer") {
+				continue
+			}
+			_ = json.Unmarshal(item.Text, &text)
+		default:
+			continue
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		if redactor != nil {
+			text = redactor.Redact(text)
+		}
+		runes := []rune(text)
+		truncated := len(runes) > historyPromptRunes
+		if truncated {
+			text = string(runes[:historyPromptRunes])
+		}
+		message, err := json.Marshal(struct {
+			ID        string `json:"id"`
+			Type      string `json:"type"`
+			Text      string `json:"text"`
+			Truncated bool   `json:"truncated,omitempty"`
+		}{ID: item.ID, Type: item.Type, Text: text, Truncated: truncated})
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, message)
+	}
+	return messages, nil
 }
 
 // Native item pages count individual transcript entries across all turns. A

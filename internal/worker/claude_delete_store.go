@@ -267,6 +267,7 @@ func (a *Agent) deleteStoredSession(runtime protocol.Runtime, session protocol.S
 	saved, err := a.store.deleteSession(runtime, session, true)
 	if err == nil {
 		a.webHistory.forgetSession(runtime.ID, session.ThreadID)
+		a.webConversation.forgetSession(runtime.ID, session.ThreadID)
 	}
 	return saved, err
 }

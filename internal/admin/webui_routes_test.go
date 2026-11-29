@@ -50,6 +50,7 @@ func TestComposedGatewayBrowserRoutes(t *testing.T) {
 		{method: "POST", path: "/tgw/api/v1/webui/live-voice/settings", status: http.StatusForbidden, securityHeaders: true},
 		{method: "POST", path: "/tgw/api/v1/webui/live-voice/models", status: http.StatusForbidden, securityHeaders: true},
 		{method: "POST", path: "/tgw/api/v1/webui/live-voice/calls", status: http.StatusForbidden, securityHeaders: true},
+		{method: "POST", path: "/tgw/api/v1/webui/live-voice/coding-prompt", status: http.StatusForbidden, securityHeaders: true},
 		{method: "GET", path: "/tgw/webui/manifest.webmanifest", marker: "/tgw/webui/", status: http.StatusOK, securityHeaders: true},
 		{method: "GET", path: "/tgw/webui/sw.js", marker: "notificationclick", status: http.StatusOK, securityHeaders: true},
 		{method: "POST", path: "/tgw/webui/sw.js", status: http.StatusMethodNotAllowed, securityHeaders: true},

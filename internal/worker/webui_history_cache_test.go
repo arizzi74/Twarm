@@ -265,6 +265,77 @@ func TestWebUIHistoryCursorsScopeExpireAndRejectWorkspaceChanges(t *testing.T) {
 	}
 }
 
+func TestWebUIConversationHistorySkipsActiveTurnActivity(t *testing.T) {
+	a, runtime, server, cleanup := testAgent(t, "private-secret")
+	defer cleanup()
+	useWebUIHistoryFixture(a, mustClient(t, a, runtime))
+	session := installSession(a, runtime, "voice-history", "active")
+
+	active := webUITestTurn("active", "inProgress", 0)
+	items := []map[string]any{
+		{"id": "current-prompt", "type": "userMessage", "content": []map[string]string{
+			{"type": "text", "text": "<environment_context version=\"1\">internal cwd</environment_context>"},
+			{"type": "text", "text": "Run current checks."},
+			{"type": "text", "text": "<codex_internal_context source=\"scheduler\">private status</codex_internal_context>"},
+		}},
+		{"id": "commentary", "type": "agentMessage", "phase": "commentary", "text": "internal progress"},
+		{"id": "question", "type": "agentMessage", "phase": "final_answer", "delivery": "async", "text": "async question"},
+		{"id": "unknown", "type": "agentMessage", "phase": "future_phase", "text": "unexpected phase"},
+		{"id": "reasoning", "type": "reasoning", "summary": []string{"private reasoning"}},
+		{"id": "image", "type": "userMessage", "content": []map[string]string{{"type": "image", "url": "private-image"}}},
+	}
+	for i := range 80 {
+		items = append(items, map[string]any{"id": fmt.Sprintf("tool-%d", i), "type": "commandExecution", "aggregatedOutput": "private tool output"})
+	}
+	active["items"] = items
+	old := webUITestTurn("old", "completed", 0)
+	old["items"] = []map[string]any{
+		webUITimestampItem("old-prompt", "user", "", "What did we decide?"),
+		webUITimestampItem("old-answer", "assistant", "final_answer", "We kept the installer. private-secret"),
+	}
+	server.SetThreads([]map[string]any{{
+		"id": session.ThreadID, "cwd": session.CWD, "source": "cli", "turns": []map[string]any{old, active},
+	}}, []string{session.ThreadID})
+
+	request := webUIHistoryRequest{Limit: 2, Direction: "desc", conversation: true}
+	raw, err := a.webUIHistory(t.Context(), runtime, session, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := webUITestPage(t, raw)
+	if len(page.Data) != 2 || webUIItemID(page.Data[0].Item) != "current-prompt" || webUIItemID(page.Data[1].Item) != "old-answer" || page.NextCursor == "" {
+		t.Fatalf("expected the current prompt and the earlier reply: %s", raw)
+	}
+	if !strings.Contains(string(page.Data[0].Item), "Run current checks.") ||
+		strings.Contains(string(page.Data[0].Item), "internal") || strings.Contains(string(page.Data[0].Item), "private") ||
+		!strings.Contains(string(page.Data[1].Item), "We kept the installer. [REDACTED]") {
+		t.Fatalf("conversation text was lost or contained private context: %s", raw)
+	}
+	request.Cursor = page.NextCursor
+	raw, err = a.webUIHistory(t.Context(), runtime, session, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page = webUITestPage(t, raw)
+	if len(page.Data) != 1 || webUIItemID(page.Data[0].Item) != "old-prompt" || page.NextCursor != "" {
+		t.Fatalf("invalid filtered continuation: %s", raw)
+	}
+
+	request.conversation = false
+	if _, err := a.webUIHistory(t.Context(), runtime, session, request); err == nil {
+		t.Fatal("conversation cursor was accepted by the unfiltered transcript")
+	}
+	request.Cursor = ""
+	raw, err = a.webUIHistory(t.Context(), runtime, session, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page = webUITestPage(t, raw)
+	if len(page.Data) != 2 || webUIItemID(page.Data[0].Item) != "tool-79" {
+		t.Fatalf("the normal transcript lost tool history: %s", raw)
+	}
+}
+
 func TestWebUIHistoryActiveRefreshKeepsOldCursorSnapshot(t *testing.T) {
 	a, runtime, server, cleanup := testAgent(t)
 	defer cleanup()

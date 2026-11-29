@@ -18,6 +18,7 @@ import (
 
 const defaultLiveModel = "gpt-live-1.1"
 const liveTool = "send_to_coding_session"
+const liveTextModel = "gpt-5.4-mini"
 
 var supportedLiveModels = []string{defaultLiveModel, "gpt-live-1"}
 
@@ -30,26 +31,29 @@ var (
 )
 
 type liveConfig struct {
-	Enabled        bool     `json:"enabled"`
-	HistoryEnabled bool     `json:"history_enabled,omitempty"`
-	APIKey         string   `json:"api_key,omitempty"`
-	Model          string   `json:"model"`
-	Models         []string `json:"models,omitempty"`
+	Enabled              bool     `json:"enabled"`
+	HistoryEnabled       bool     `json:"history_enabled,omitempty"`
+	MatchSessionLanguage bool     `json:"match_session_language,omitempty"`
+	APIKey               string   `json:"api_key,omitempty"`
+	Model                string   `json:"model"`
+	Models               []string `json:"models,omitempty"`
 }
 
 type LiveSettings struct {
-	Enabled        bool     `json:"enabled"`
-	HistoryEnabled bool     `json:"history_enabled"`
-	KeySaved       bool     `json:"key_saved"`
-	Model          string   `json:"model"`
-	Models         []string `json:"models"`
+	Enabled              bool     `json:"enabled"`
+	HistoryEnabled       bool     `json:"history_enabled"`
+	MatchSessionLanguage bool     `json:"match_session_language"`
+	KeySaved             bool     `json:"key_saved"`
+	Model                string   `json:"model"`
+	Models               []string `json:"models"`
 }
 
 type LiveSettingsUpdate struct {
-	Enabled        bool   `json:"enabled"`
-	HistoryEnabled *bool  `json:"history_enabled"`
-	Model          string `json:"model"`
-	APIKey         string `json:"api_key"`
+	Enabled              bool   `json:"enabled"`
+	HistoryEnabled       *bool  `json:"history_enabled"`
+	MatchSessionLanguage *bool  `json:"match_session_language"`
+	Model                string `json:"model"`
+	APIKey               string `json:"api_key"`
 }
 
 type LiveVoice struct {
@@ -99,7 +103,7 @@ func (c liveConfig) settings() LiveSettings {
 		models = supportedLiveModels
 	}
 	return LiveSettings{
-		Enabled: c.Enabled, HistoryEnabled: c.HistoryEnabled, KeySaved: c.APIKey != "",
+		Enabled: c.Enabled, HistoryEnabled: c.HistoryEnabled, MatchSessionLanguage: c.MatchSessionLanguage, KeySaved: c.APIKey != "",
 		Model: c.Model, Models: slices.Clone(models),
 	}
 }
@@ -155,6 +159,9 @@ func (v *LiveVoice) Update(ctx context.Context, update LiveSettingsUpdate) (Live
 	next.Enabled = update.Enabled
 	if update.HistoryEnabled != nil {
 		next.HistoryEnabled = *update.HistoryEnabled
+	}
+	if update.MatchSessionLanguage != nil {
+		next.MatchSessionLanguage = *update.MatchSessionLanguage
 	}
 	if update.Model != "" {
 		next.Model = update.Model
@@ -258,7 +265,7 @@ func liveRequest(config liveConfig, sdp, safetyID string) map[string]any {
 			"delegation": map[string]any{
 				"type": "responses",
 				"responses": map[string]any{
-					"model": "gpt-5.4-mini", "parallel_tool_calls": false,
+					"model": liveTextModel, "parallel_tool_calls": false,
 					"instructions": delegation,
 					"tools":        tools,
 				},

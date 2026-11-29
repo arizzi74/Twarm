@@ -50,24 +50,25 @@ type Config struct {
 }
 
 type Server struct {
-	store           *registry.Store
-	origin          string
-	webauthn        *wa.WebAuthn
-	mux             *http.ServeMux
-	bot             *botMonitor
-	telegramBots    TelegramBotManager
-	redactor        *auth.Redactor
-	loginBegins     *httpguard.Limiter
-	loginFinishes   *httpguard.Limiter
-	passwordLogins  *httpguard.Limiter
-	passwordSlots   chan struct{}
-	enrollments     *httpguard.Limiter
-	shellReads      *httpguard.Limiter
-	webui           *gateway.Hub
-	audio           *audio.Manager
-	liveVoice       *audio.LiveVoice
-	liveVoiceCalls  *httpguard.Limiter
-	runtimeSettings WorkerRuntimeSettingsManager
+	store            *registry.Store
+	origin           string
+	webauthn         *wa.WebAuthn
+	mux              *http.ServeMux
+	bot              *botMonitor
+	telegramBots     TelegramBotManager
+	redactor         *auth.Redactor
+	loginBegins      *httpguard.Limiter
+	loginFinishes    *httpguard.Limiter
+	passwordLogins   *httpguard.Limiter
+	passwordSlots    chan struct{}
+	enrollments      *httpguard.Limiter
+	shellReads       *httpguard.Limiter
+	webui            *gateway.Hub
+	audio            *audio.Manager
+	liveVoice        *audio.LiveVoice
+	liveVoiceCalls   *httpguard.Limiter
+	liveVoicePrompts *httpguard.Limiter
+	runtimeSettings  WorkerRuntimeSettingsManager
 }
 
 // New builds an isolated admin handler. Origin must be the configured public
@@ -99,6 +100,7 @@ func New(store *registry.Store, cfg Config) (*Server, error) {
 	s.audio = cfg.Audio
 	s.liveVoice = cfg.LiveVoice
 	s.liveVoiceCalls = httpguard.NewLimiter(8, 30, time.Minute)
+	s.liveVoicePrompts = httpguard.NewLimiter(30, 100, time.Minute)
 	s.runtimeSettings = cfg.RuntimeSettings
 	if s.runtimeSettings == nil && cfg.WebUI != nil {
 		s.runtimeSettings = cfg.WebUI

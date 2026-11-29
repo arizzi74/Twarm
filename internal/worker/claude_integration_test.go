@@ -356,6 +356,14 @@ func TestClaudeWorkerIntegration(t *testing.T) {
 	})
 	turn("approval")
 	approval := browserA.next(func(rpc webUIRPC) bool { return rpc.Method == "item/commandExecution/requestApproval" })
+	conversation := browserA.success(webUIConversationMethod, map[string]any{"threadId": a.ThreadID, "limit": 20, "sortDirection": "desc"})
+	if !strings.Contains(string(conversation.Result), "Answer: hello") || strings.Contains(string(conversation.Result), "commandExecution") ||
+		strings.Contains(string(conversation.Result), "mcpToolCall") || strings.Contains(string(conversation.Result), "contextCompaction") {
+		t.Fatalf("conversation lookup during Claude approval did not return only chat messages: %s", conversation.Result)
+	}
+	if foreign := browserA.request(webUIConversationMethod, map[string]any{"threadId": b.ThreadID}); len(foreign.Error) == 0 {
+		t.Fatal("conversation history for another session was readable")
+	}
 	// A second browser connects during the approval, so its attachment proxy
 	// observes an active-thread snapshot as well as subsequent turn events.
 	resumedDuringApproval := open(a)

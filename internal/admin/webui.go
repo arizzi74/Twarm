@@ -65,6 +65,7 @@ func (s *Server) webuiRoutes() {
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/settings", s.liveVoiceSettings)
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/models", s.liveVoiceModels)
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/calls", s.liveVoiceCall)
+	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/coding-prompt", s.liveVoiceCodingPrompt)
 }
 
 func (s *Server) webuiDiagramRenderer(w http.ResponseWriter, r *http.Request) {

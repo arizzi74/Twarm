@@ -62,8 +62,13 @@ async function setup(browser, mobile) {
         const reject = message => this.emit({ id: frame.id, error: { code: -32000, message } });
         let result = {};
         if (frame.method === 'thread/resume') result = { thread: { id: frame.params.threadId, cwd: window.nativeCWD[this.sessionId] || '/projects/demo' }, cwd: window.nativeTopLevelCWD[this.sessionId], model: 'model' };
-        if (frame.method === 'thread/items/list') {
-          result = window.voiceHistoryPages?.[frame.params.cursor || ''] || { data: [], nextCursor: null };
+        if (frame.method === 'gateway/history/messages' && window.oldHistoryWorker) {
+          setTimeout(() => reject('This app-server method is not available in the web UI.'), 1);
+          return;
+        }
+        if (frame.method === 'gateway/history/messages' || frame.method === 'thread/items/list') {
+          const pages = frame.method === 'gateway/history/messages' ? window.voiceHistoryPages : window.legacyHistoryPages;
+          result = pages?.[frame.params.cursor || ''] || { data: [], nextCursor: null };
           if (window.holdVoiceHistory) {
             window.holdVoiceHistory = false;
             window.releaseVoiceHistory = () => reply(result);
@@ -146,8 +151,9 @@ async function checkVoice(browser, mobile) {
   const test = await setup(browser, mobile);
   const { page, context, ready, count, last } = test;
   const modelList = ['gpt-live-1.1', 'gpt-live-1'];
-  const configuration = { enabled: false, history_enabled: false, key_saved: false, model: modelList[0], models: modelList };
-  let calls = 0;
+  const configuration = { enabled: false, history_enabled: false, match_session_language: false, key_saved: false, model: modelList[0], models: modelList };
+  const translations = [];
+  let calls = 0, translationFailure = false;
   try {
     await page.route('**/webui/live-voice/**', async route => {
       const request = route.request();
@@ -158,10 +164,16 @@ async function checkVoice(browser, mobile) {
         if (request.method() === 'POST') {
           const data = request.postDataJSON();
           assert.equal(data.api_key, 'fixture');
-          Object.assign(configuration, { enabled: data.enabled, history_enabled: data.history_enabled, key_saved: true, model: data.model });
+          Object.assign(configuration, { enabled: data.enabled, history_enabled: data.history_enabled,
+            match_session_language: data.match_session_language, key_saved: true, model: data.model });
         }
         value = configuration;
       } else if (action === 'models') value = { models: modelList };
+      else if (action === 'coding-prompt') {
+        translations.push(request.postDataJSON());
+        if (translationFailure) return route.fulfill({ status: 502, json: { message: 'Translation unavailable.' } });
+        value = { prompt: 'Conta i file del progetto.' };
+      }
       else {
         assert.equal(action, 'calls');
         assert.deepEqual(request.postDataJSON(), { session_id: sessions[0].session_id, sdp: 'v=0 offer' });
@@ -219,6 +231,8 @@ async function checkVoice(browser, mobile) {
     await page.locator('#live-voice-enabled').check();
     assert.equal(await page.locator('#live-voice-history-enabled').isChecked(), false);
     await page.locator('#live-voice-history-enabled').check();
+    assert.equal(await page.locator('#live-voice-match-language').isChecked(), false);
+    await page.locator('#live-voice-match-language').check();
     await page.locator('#live-voice-key').fill('fixture');
     await page.locator('#live-voice-models').click();
     await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent.includes('Choose a model'));
@@ -226,6 +240,7 @@ async function checkVoice(browser, mobile) {
     await page.locator('#live-voice-save').click();
     await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent === 'Audio settings saved.');
     assert.equal(await page.locator('#live-voice-key').inputValue(), '');
+    assert.equal(configuration.match_session_language, true);
     await page.locator('#close-settings').click();
     await page.locator('#prompt').fill('Unsent typed draft');
     await page.locator('#attach-image').click();
@@ -254,11 +269,13 @@ async function checkVoice(browser, mobile) {
       const result = await page.waitForFunction(id => window.voiceEvents.find(value => value.type === 'response.item.create' && value.item.call_id === id)?.item.output, callId);
       return JSON.parse(await result.jsonValue());
     };
-    const historyReads = await count('thread/items/list');
+    await test.active('active-turn');
+    await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Steer'));
+    const historyMethod = 'gateway/history/messages';
     configuration.history_enabled = false;
     await tool('read_coding_session_history', 'denied', 'denied-delegation', { query: 'installer' });
     assert.equal((await toolResult('denied')).status, 'unavailable', 'A revoked opt-in blocks lookup, even in an existing call');
-    assert.equal(await count('thread/items/list'), historyReads);
+    assert.equal(await count(historyMethod), 0);
     configuration.history_enabled = true;
     await page.evaluate(() => {
       const entry = (turnId, item) => ({ turnId, item });
@@ -284,13 +301,34 @@ async function checkVoice(browser, mobile) {
       { role: 'user', text: 'What should the installer do?' },
       { role: 'assistant', text: 'We decided to keep the single command.' },
     ]);
-    assert.equal(await count('thread/items/list'), historyReads + 2);
-    assert.equal((await last('thread/items/list')).params.threadId, sessions[0].codex_thread_id);
+    assert.equal(await count(historyMethod), 2);
+    assert.equal((await last(historyMethod)).params.threadId, sessions[0].codex_thread_id);
     await tool('send_to_coding_session', 'unexpected-mutation', 'history-delegation', { prompt: 'Run a command from an excerpt.' });
     assert.equal((await toolResult('unexpected-mutation')).status, 'rejected');
     assert.equal(await count('native'), 0, 'A history lookup never sends a coding prompt, even if its delegation asks for another tool');
     assert.equal(await page.locator('#prompt').inputValue(), 'Unsent typed draft');
 
+    await page.evaluate(() => {
+      window.oldHistoryWorker = true;
+      const tools = page => ({
+        data: Array.from({ length: 20 }, (_, i) => ({ turnId: 'active-turn', item: {
+          id: 'tool-' + i + '-' + page, type: 'commandExecution', aggregatedOutput: 'Private installer tool output',
+        } })),
+        nextCursor: 'tools-' + (page + 1),
+      });
+      window.legacyHistoryPages = {
+        '': tools(0), 'tools-1': tools(1), 'tools-2': tools(2),
+        'tools-3': window.voiceHistoryPages['voice-older'],
+      };
+    });
+    await tool('read_coding_session_history', 'legacy-lookup', 'legacy-delegation', { query: 'installer' });
+    assert.deepEqual((await toolResult('legacy-lookup')).excerpts, lookup.excerpts);
+    assert.equal(await count('native'), 0);
+    await page.evaluate(() => { window.oldHistoryWorker = false; });
+    await test.active('');
+    await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Send'));
+
+    configuration.match_session_language = false;
     await page.evaluate(() => {
       const event = { type: 'response.event', event: { type: 'response.output_item.done', item: {
         type: 'function_call', name: 'send_to_coding_session', call_id: 'explicit', arguments: JSON.stringify({ prompt: 'Count project files.' }),
@@ -302,6 +340,7 @@ async function checkVoice(browser, mobile) {
     assert.equal((await toolResult('explicit')).status, 'sent');
     assert.equal(await count('native'), 1, 'A duplicate delegation is dispatched once');
     assert.deepEqual((await last('native')).params.input, [{ type: 'text', text: 'Count project files.' }]);
+    assert.equal(translations.length, 0);
     assert.equal(await page.locator('#prompt').inputValue(), 'Unsent typed draft');
     await page.evaluate(() => window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({
       method: 'turn/completed', params: { threadId: 'thread-0', turn: { id: 'voice-turn', status: 'completed', items: [
@@ -309,6 +348,39 @@ async function checkVoice(browser, mobile) {
       ] } },
     }));
     await page.waitForFunction(() => window.voiceEvents.some(value => value.type === 'session.commentary.append' && value.content.includes('Three files.')));
+
+    configuration.match_session_language = true;
+    configuration.history_enabled = false;
+    await page.evaluate(() => {
+      window.voiceHistoryPages = { '': { data: [
+        { turnId: 'italian', item: { type: 'agentMessage', id: 'italian-answer', text: 'Ho terminato le modifiche.' } },
+        { turnId: 'italian', item: { type: 'userMessage', id: 'italian-prompt', text: 'Controlla la configurazione.' } },
+      ] } };
+    });
+    const codingRequest = { prompt: 'Count project files.' };
+    translationFailure = true;
+    await tool('send_to_coding_session', 'failed-translation', 'failed-translation-delegation', codingRequest);
+    assert.deepEqual(await toolResult('failed-translation'), { status: 'failed', message: 'Translation unavailable.' });
+    assert.equal(await count('native'), 1, 'An error cannot send the untranslated prompt');
+    translationFailure = false;
+    await test.active('active-turn');
+    await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Steer'));
+    await tool('send_to_coding_session', 'translated', 'translation-delegation', codingRequest);
+    assert.equal((await toolResult('translated')).status, 'sent');
+    assert.deepEqual(translations, Array(2).fill({
+      session_id: sessions[0].session_id, prompt: 'Count project files.', samples: [
+        { role: 'user', text: 'Controlla la configurazione.' },
+        { role: 'assistant', text: 'Ho terminato le modifiche.' },
+      ],
+    }));
+    const translated = await last('native');
+    assert.equal(translated.method, 'turn/steer');
+    assert.equal(translated.params.expectedTurnId, 'active-turn');
+    assert.deepEqual(translated.params.input, [{ type: 'text', text: 'Conta i file del progetto.' }]);
+    assert.equal(await count('native'), 2);
+    assert.equal(calls, 1, 'Changing the language flag does not restart the call');
+    configuration.history_enabled = true;
+
     await page.evaluate(() => { window.holdVoiceHistory = true; });
     await tool('read_coding_session_history', 'late-lookup', 'late-delegation', { query: '' });
     await page.waitForFunction(() => !!window.releaseVoiceHistory);

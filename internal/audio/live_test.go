@@ -66,7 +66,7 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatalf("a disabled call should be rejected, got %v", err)
 	}
 	got, err := voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, Model: models[0], APIKey: key})
-	if err != nil || !got.KeySaved || got.HistoryEnabled || !reflect.DeepEqual(got.Models, models) {
+	if err != nil || !got.KeySaved || got.HistoryEnabled || got.MatchSessionLanguage || !reflect.DeepEqual(got.Models, models) {
 		t.Fatalf("invalid model settings: %+v, %v", got, err)
 	}
 	encoded, err := json.Marshal(got)
@@ -89,12 +89,94 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatalf("invalid call answer: %+v, %v", call, err)
 	}
 	optIn := true
-	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, HistoryEnabled: &optIn})
-	if err != nil || !got.HistoryEnabled {
-		t.Fatalf("history opt-in was not saved: %+v, %v", got, err)
+	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, HistoryEnabled: &optIn, MatchSessionLanguage: &optIn})
+	if err != nil || !got.HistoryEnabled || !got.MatchSessionLanguage {
+		t.Fatalf("voice opt-ins were not saved: %+v, %v", got, err)
+	}
+	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true})
+	if err != nil || !got.MatchSessionLanguage {
+		t.Fatalf("omitting the language setting changed it: %+v, %v", got, err)
+	}
+	reopened, err = NewLiveVoice(dir)
+	if err != nil || !reopened.Settings().MatchSessionLanguage {
+		t.Fatal("language matching did not survive reopening")
 	}
 	call, err = voice.Start(t.Context(), "v=0\r\n", "hashed-owner")
 	if err != nil || !call.HistoryEnabled || callRequests != 2 {
 		t.Fatalf("the opted-in call could not read history: %+v, %v", call, err)
+	}
+}
+
+func TestLiveVoiceMatchesCodingLanguage(t *testing.T) {
+	voice, err := NewLiveVoice(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "sk-twarm-language-fixture"
+	voice.config.Enabled, voice.config.APIKey = true, key
+	input := LiveLanguageRequest{
+		Prompt:  "Check `worker.go` and run `go test`.",
+		Samples: []LiveLanguageSample{{Role: "user", Text: "Puoi controllare questo progetto?"}},
+	}
+	if _, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != ErrLiveLanguageDisabled {
+		t.Fatalf("matching with the flag off: %v", err)
+	}
+	voice.config.MatchSessionLanguage = true
+	if got, err := voice.MatchCodingLanguage(t.Context(), LiveLanguageRequest{Prompt: input.Prompt}, "owner"); err != nil || got != input.Prompt {
+		t.Fatalf("empty history returned %q, %v", got, err)
+	}
+	invalid := LiveLanguageRequest{Prompt: input.Prompt, Samples: []LiveLanguageSample{{Role: "tool", Text: "tool output"}}}
+	if _, err := voice.MatchCodingLanguage(t.Context(), invalid, "owner"); err != ErrLiveLanguageInput {
+		t.Fatalf("tool samples accepted: %v", err)
+	}
+
+	status, outputType := "completed", "output_text"
+	var modelText string
+	voice.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("Authorization") != "Bearer "+key {
+			t.Fatal("translation did not use the configured OpenAI project")
+		}
+		var payload struct {
+			Model string
+			Store *bool
+			Input string
+			Text  struct{ Format struct{ Strict bool } }
+		}
+		var request LiveLanguageRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Model != liveTextModel || payload.Store == nil || *payload.Store || !payload.Text.Format.Strict ||
+			json.Unmarshal([]byte(payload.Input), &request) != nil || !reflect.DeepEqual(request, input) {
+			t.Fatalf("invalid translation request: %+v", payload)
+		}
+		response, err := json.Marshal(map[string]any{
+			"status": status, "output": []any{map[string]any{"type": "message", "content": []any{map[string]string{"type": outputType, "text": modelText}}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(response)))}, nil
+	})
+
+	translated := "Controlla `worker.go` ed esegui `go test`."
+	modelText = `{"session_language":"it","source_language":"en","translated_prompt":"` + translated + `"}`
+	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != nil || got != translated {
+		t.Fatalf("translation returned %q, %v", got, err)
+	}
+	modelText = `{"session_language":"en","source_language":"en","translated_prompt":""}`
+	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != nil || got != input.Prompt {
+		t.Fatalf("language fallback returned %q, %v", got, err)
+	}
+	for _, tc := range []struct{ status, outputType, text string }{
+		{"incomplete", "output_text", modelText},
+		{"completed", "refusal", ""},
+		{"completed", "output_text", `{}`},
+		{"completed", "output_text", `{"session_language":"it","source_language":"en","translated_prompt":""}`},
+	} {
+		status, outputType, modelText = tc.status, tc.outputType, tc.text
+		if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != errLiveLanguageOutput || got != "" {
+			t.Fatalf("invalid provider output returned %q, %v", got, err)
+		}
 	}
 }

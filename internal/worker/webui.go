@@ -332,6 +332,9 @@ func (r *webUIRelay) forwardInput(conn *websocket.Conn, data []byte) error {
 		r.observerReady = true
 		r.mu.Unlock()
 	}
+	if rpc.Method == webUIConversationMethod {
+		return r.history(rpc)
+	}
 	if rpc.Method == "thread/items/list" {
 		r.mu.Lock()
 		fallback := r.historyFallback
@@ -483,7 +486,7 @@ func (r *webUIRelay) clientMessage(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	switch rpc.Method {
-	case "gateway/upload", "gateway/command", "gateway/questions", "gateway/answer", "turn/start", "turn/steer", "turn/interrupt", "thread/turns/list", "thread/items/list", "thread/goal/get", "thread/status/read", "account/rateLimits/read":
+	case "gateway/upload", "gateway/command", "gateway/questions", "gateway/answer", "turn/start", "turn/steer", "turn/interrupt", "thread/turns/list", "thread/items/list", webUIConversationMethod, "thread/goal/get", "thread/status/read", "account/rateLimits/read":
 		// Stored inventory is a discovery snapshot. An existing terminal can
 		// have moved the thread since then, so never admit browser mutations
 		// until this connection has checked the actual resume response.
@@ -509,8 +512,8 @@ func (r *webUIRelay) clientMessage(data []byte) ([]byte, error) {
 		r.resumed = false
 	}
 	rpc.Params = params
-	if rpc.Method == "thread/items/list" {
-		var request webUIHistoryRequest
+	if rpc.Method == "thread/items/list" || rpc.Method == webUIConversationMethod {
+		request := webUIHistoryRequest{conversation: rpc.Method == webUIConversationMethod}
 		_ = json.Unmarshal(params["cursor"], &request.Cursor)
 		_ = json.Unmarshal(params["sortDirection"], &request.Direction)
 		_ = json.Unmarshal(params["limit"], &request.Limit)
@@ -543,7 +546,7 @@ func webUIParams(method string, params map[string]json.RawMessage, thread string
 		for _, key := range []string{"cursor", "limit", "sortDirection", "itemsView"} {
 			allowed[key] = true
 		}
-	case "thread/items/list":
+	case "thread/items/list", webUIConversationMethod:
 		for _, key := range []string{"cursor", "limit", "sortDirection"} {
 			allowed[key] = true
 		}
@@ -585,7 +588,7 @@ func webUIParams(method string, params map[string]json.RawMessage, thread string
 			if json.Unmarshal(raw, &value) != nil || value < 1 || value > 100 {
 				return nil, errors.New("History and model pages must contain 1–100 entries.")
 			}
-			if method == "thread/items/list" && value > 20 {
+			if (method == "thread/items/list" || method == webUIConversationMethod) && value > 20 {
 				return nil, errors.New("Conversation pages are limited to 20 items.")
 			}
 		case "includeTurns":
@@ -661,7 +664,7 @@ func webUIParams(method string, params map[string]json.RawMessage, thread string
 	if method == "thread/resume" {
 		params["excludeTurns"] = json.RawMessage("true")
 	}
-	if method == "thread/turns/list" || method == "thread/items/list" {
+	if method == "thread/turns/list" || method == "thread/items/list" || method == webUIConversationMethod {
 		if params["limit"] == nil {
 			params["limit"] = json.RawMessage("20")
 		}
@@ -703,7 +706,7 @@ func (r *webUIRelay) serverMessage(data []byte) ([]byte, error) {
 				return nil, err
 			}
 		}
-		if method == "gateway/upload" || method == "gateway/command" || method == "gateway/questions" || method == "gateway/answer" {
+		if method == "gateway/upload" || method == "gateway/command" || method == "gateway/questions" || method == "gateway/answer" || method == webUIConversationMethod {
 			return nil, nil // Only the session actor may complete local commands.
 		}
 		if method == "thread/items/list" {

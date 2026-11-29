@@ -34,6 +34,7 @@ type webUIHistorySource interface {
 type webUIHistoryRequest struct {
 	Cursor, Direction string
 	Limit             int
+	conversation      bool
 	timestamps        chan<- *webUIHistoryTimestampWork
 }
 type webUIHistoryEntry struct {
@@ -290,7 +291,11 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 		return nil, validationError("Invalid bounded conversation request.")
 	}
 	scope := webUIHistoryScope{Runtime: runtime.ID, Generation: runtime.Generation, Thread: s.session.ThreadID}
-	position, err := s.agent.webHistory.position(scope, history)
+	cache := &s.agent.webHistory
+	if history.conversation {
+		cache = &s.agent.webConversation
+	}
+	position, err := cache.position(scope, history)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +315,7 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 		}
 		var snapshot *webUIHistorySnapshot
 		if position.snapshot != "" {
-			snapshot, err = s.agent.webHistory.snapshot(position.snapshot)
+			snapshot, err = cache.snapshot(position.snapshot)
 			if err != nil {
 				return nil, err
 			}
@@ -333,7 +338,7 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 			}
 			turn := metadata.Data[0]
 			if webUIHistoryTerminal(turn.Status) {
-				snapshot = s.agent.webHistory.completed(scope, turn.ID)
+				snapshot = cache.completed(scope, turn.ID)
 			}
 			if snapshot == nil {
 				if source == nil {
@@ -354,12 +359,17 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 					return nil, validationError("Conversation changed while it was loading. Refresh the conversation.")
 				}
 				turn = full.Data[0]
-				fingerprints := webUIHistoryTimestampQueries(turn)
-				turn.Items, err = webUISanitizeHistoryItems(s.agent.redactor, turn.Items)
+				var fingerprints []rolloutTimestampQuery
+				if history.conversation {
+					turn.Items, err = webUIConversationItems(turn.Items, s.agent.redactor)
+				} else {
+					fingerprints = webUIHistoryTimestampQueries(turn)
+					turn.Items, err = webUISanitizeHistoryItems(s.agent.redactor, turn.Items)
+				}
 				if err != nil {
 					return nil, err
 				}
-				snapshot, err = s.agent.webHistory.insert(scope, turn, fingerprints)
+				snapshot, err = cache.insert(scope, turn, fingerprints)
 				if err != nil {
 					return nil, err
 				}
@@ -372,11 +382,17 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 			}
 		}
 		for position.index >= 0 && position.index < len(snapshot.turn.Items) && len(page.Data) < history.Limit {
-			entry := webUIHistoryEntry{TurnID: snapshot.turn.ID, Item: snapshot.turn.Items[position.index], RecordedAtMS: s.agent.webHistory.recordedAt(snapshot, position.index), TurnStartedAt: webUIHistoryTimestamp(snapshot.turn.StartedAt), TurnCompletedAt: webUIHistoryTimestamp(snapshot.turn.CompletedAt), TurnStatus: snapshot.turn.Status}
-			webUIHistoryNativeItemTiming(&entry)
+			entry := webUIHistoryEntry{TurnID: snapshot.turn.ID, Item: snapshot.turn.Items[position.index]}
+			if !history.conversation {
+				entry.RecordedAtMS = cache.recordedAt(snapshot, position.index)
+				entry.TurnStartedAt = webUIHistoryTimestamp(snapshot.turn.StartedAt)
+				entry.TurnCompletedAt = webUIHistoryTimestamp(snapshot.turn.CompletedAt)
+				entry.TurnStatus = snapshot.turn.Status
+				webUIHistoryNativeItemTiming(&entry)
+				queries = append(queries, snapshot.timestampQueries[position.index])
+				timestampTargets = append(timestampTargets, webUIHistoryTimestampTarget{snapshot, position.index})
+			}
 			page.Data = append(page.Data, entry)
-			queries = append(queries, snapshot.timestampQueries[position.index])
-			timestampTargets = append(timestampTargets, webUIHistoryTimestampTarget{snapshot, position.index})
 			if history.Direction == "desc" {
 				position.index--
 			} else {
@@ -389,19 +405,21 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 		}
 	}
 	if !position.done {
-		page.NextCursor = s.agent.webHistory.continuation(position)
+		page.NextCursor = cache.continuation(position)
 	}
-	if history.timestamps != nil {
+	if !history.conversation && history.timestamps != nil {
 		if work := s.deferredWebUIHistoryTimestamps(client, thread, page.Data, queries, timestampTargets); work != nil {
 			select {
 			case history.timestamps <- work:
 			default: // Optional timing work must never hold up the transcript.
 			}
 		}
-	} else {
+	} else if !history.conversation {
 		s.enrichWebUIHistoryTimestamps(client, thread, page.Data, queries)
 	}
-	s.agent.webHistory.rememberRecorded(timestampTargets, page.Data)
+	if !history.conversation {
+		cache.rememberRecorded(timestampTargets, page.Data)
+	}
 	raw, err := json.Marshal(page)
 	if err != nil {
 		return nil, err

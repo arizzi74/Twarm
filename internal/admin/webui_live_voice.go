@@ -91,20 +91,7 @@ func (s *Server) liveVoiceCall(w http.ResponseWriter, r *http.Request) {
 		liveVoiceError(w, audio.ErrLiveDisabled)
 		return
 	}
-	inventory, err := s.store.WebUIInventorySnapshot(r.Context())
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	found := false
-	for _, session := range inventory.Sessions {
-		if session.ID == input.SessionID.String() {
-			found = true
-			break
-		}
-	}
-	if !found {
-		http.NotFound(w, r)
+	if !s.liveVoiceSessionAvailable(w, r, input.SessionID) {
 		return
 	}
 	owner := sha256.Sum256(credential.UserHandle)
@@ -124,6 +111,61 @@ func (s *Server) liveVoiceCall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, call)
 }
 
+func (s *Server) liveVoiceCodingPrompt(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		method(w)
+		return
+	}
+	credential, ok := s.requireAuth(w, r, true)
+	if !ok || !s.requireLiveVoice(w) {
+		return
+	}
+	var input struct {
+		SessionID uuid.UUID `json:"session_id"`
+		audio.LiveLanguageRequest
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if input.SessionID == uuid.Nil {
+		bad(w)
+		return
+	}
+	if !s.liveVoiceSessionAvailable(w, r, input.SessionID) {
+		return
+	}
+	owner := sha256.Sum256(credential.UserHandle)
+	safetyID := hex.EncodeToString(owner[:])
+	if !s.liveVoicePrompts.Allow(safetyID, time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"message": "Too many voice requests. Wait a minute and try again."})
+		return
+	}
+	prompt, err := s.liveVoice.MatchCodingLanguage(r.Context(), input.LiveLanguageRequest, safetyID)
+	if err != nil {
+		liveVoiceError(w, err)
+		return
+	}
+	if _, ok := s.requireAuth(w, r, false); !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"prompt": prompt})
+}
+
+func (s *Server) liveVoiceSessionAvailable(w http.ResponseWriter, r *http.Request, id uuid.UUID) bool {
+	inventory, err := s.store.WebUIInventorySnapshot(r.Context())
+	if err != nil {
+		fail(w, err)
+		return false
+	}
+	for _, session := range inventory.Sessions {
+		if session.ID == id.String() {
+			return true
+		}
+	}
+	http.NotFound(w, r)
+	return false
+}
+
 func (s *Server) requireLiveVoice(w http.ResponseWriter) bool {
 	if s.liveVoice == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"message": "Live voice is unavailable on this gateway."})
@@ -135,9 +177,9 @@ func (s *Server) requireLiveVoice(w http.ResponseWriter) bool {
 func liveVoiceError(w http.ResponseWriter, err error) {
 	status := http.StatusBadGateway
 	switch {
-	case errors.Is(err, audio.ErrLiveDisabled), errors.Is(err, audio.ErrLiveChanged):
+	case errors.Is(err, audio.ErrLiveDisabled), errors.Is(err, audio.ErrLiveChanged), errors.Is(err, audio.ErrLiveLanguageDisabled):
 		status = http.StatusConflict
-	case errors.Is(err, audio.ErrLiveKey), errors.Is(err, audio.ErrLiveModel):
+	case errors.Is(err, audio.ErrLiveKey), errors.Is(err, audio.ErrLiveModel), errors.Is(err, audio.ErrLiveLanguageInput):
 		status = http.StatusBadRequest
 	case errors.Is(err, audio.ErrLiveStorage):
 		status = http.StatusInternalServerError
