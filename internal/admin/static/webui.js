@@ -2162,22 +2162,56 @@
     notice();
     connect(state.generation);
   }
+  function voiceNameDistance(spoken, candidate) {
+    const letters = Array.from(spoken);
+    const row = letters.map((_, index) => index + 1);
+    row.unshift(0);
+    for (const letter of candidate) {
+      let diagonal = row[0];
+      row[0]++;
+      for (let column = 1; column < row.length; column++) {
+        const previous = row[column];
+        row[column] = Math.min(previous + 1, row[column - 1] + 1, diagonal + Number(letters[column - 1] !== letter));
+        diagonal = previous;
+      }
+    }
+    return row[letters.length];
+  }
   function selectVoiceSession(sessionId, spokenName) {
     if (!state.authenticated || state.selected?.session_id !== sessionId) {
       return { status: 'unavailable', message: 'The active coding session changed. Ask again with the target session name.' };
     }
     const normalize = value => clean(value).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') || '';
+    const compact = value => value.replaceAll(' ', '');
     const [name, qualifier] = spokenName.split(/\s+@\s*/, 2).map(normalize);
+    const bareName = name.replace(/ (?:coding session|session|coding)(?: in twarm)?$/, '');
     const candidates = state.sessions.filter(session => !session.archived && !session.deleted &&
-      (!qualifier || normalize(session.worker_name || '') === qualifier));
-    const exact = name ? candidates.filter(session => normalize(title(session)) === name) : [];
-    const matches = exact.length || !name ? exact : candidates.filter(session => normalize(title(session)).includes(name));
-    if (!matches.length) return { status: 'not_found', message: 'I could not find that session. Ask for the exact session name.' };
+      (!qualifier || compact(normalize(session.worker_name || '')) === compact(qualifier)))
+      .map(session => ({ session, name: normalize(title(session)) }));
+    const choices = rows => rows.slice(0, 4).map(({ session }) =>
+      clean(title(session)) + (session.worker_name ? ' @ ' + clean(session.worker_name) : '')).join(', ');
+    const exactMatches = query => {
+      const exact = candidates.filter(row => row.name === query);
+      return exact.length ? exact : candidates.filter(row => compact(row.name) === compact(query));
+    };
+    let matches = name ? exactMatches(name) : [];
+    if (!matches.length && bareName !== name) matches = exactMatches(bareName);
+    if (name && !matches.length) matches = candidates.filter(row => row.name.includes(name));
     if (matches.length > 1) {
-      const choices = matches.slice(0, 4).map(session => clean(title(session)) + ' on ' + clean(session.worker_name || session.runtime_name || 'its worker'));
-      return { status: 'ambiguous', message: 'Several sessions match. Ask which one to open. Matches include ' + choices.join(', ') + '.' };
+      return { status: 'ambiguous', message: 'Several sessions match. Ask which one to open. Matches include ' + choices(matches) + '.' };
     }
-    const session = matches[0];
+    if (!matches.length) {
+      const spoken = compact(bareName);
+      const length = Array.from(spoken).length;
+      const limit = length >= 6 ? 2 : length >= 5 ? 1 : 0;
+      const close = limit ? candidates
+        .map(row => ({ ...row, distance: voiceNameDistance(spoken, compact(row.name)) }))
+        .filter(row => row.distance <= limit)
+        .sort((a, b) => a.distance - b.distance) : [];
+      if (close.length) return { status: 'confirmation_required', message: 'Ask the caller to confirm the intended session. Close matches: ' + choices(close) + '.' };
+      return { status: 'not_found', message: 'No session matched “' + clean(spokenName).slice(0, 120) + '”. Ask for the exact name or spelling.' };
+    }
+    const { session } = matches[0];
     const label = clean(title(session));
     if (session.session_id === sessionId) {
       const message = state.connected && !state.loading ? label + ' is already open.' : label + ' is already selected on screen.';
@@ -2893,10 +2927,15 @@
     } else if (method === 'item/started' || method === 'item/completed') {
       if (p.item) {
         const started = method === 'item/started';
+        const { id, type, phase, delivery, questions, text } = p.item;
+        const liveProgress = !deferRender && !started && p.turnId && p.turnId === state.turn &&
+          type === 'agentMessage' && phase === 'commentary' && delivery !== 'async' && !questions?.length &&
+          id && !state.items.get(id)?._complete && typeof text === 'string';
         const observed = itemMilliseconds(message._observedAtMs) ?? Date.now();
         // Item completion does not complete its parent turn. In particular, a
         // late sparse item must retain the turn's real interrupted state.
         ingestItem({ ...p.item, _liveStarted: started, _complete: !started }, { id: p.turnId }, false, true, { startedAtMs: p.startedAtMs, completedAtMs: p.completedAtMs, ...(started ? { observedStartedAtMs: observed } : { observedCompletedAtMs: observed }) });
+        if (liveProgress && voiceUI?.active()) voiceUI.progress(p.turnId, clean(text).trim());
         renderQuestions();
       }
     } else if (method === 'item/agentMessage/delta') {
@@ -3690,7 +3729,7 @@
   $('prompt').addEventListener('keydown', event => { if (commandUI.keydown(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !matchMedia('(pointer: coarse)').matches) { event.preventDefault(); if (!$('send').disabled) $('composer').requestSubmit(); } });
   $('composer').addEventListener('submit', send);
   voiceUI = window.TwarmLiveVoice?.create({
-    context: () => ({ sessionId: state.selected?.session_id, authGeneration: state.authGeneration,
+    context: () => ({ sessionId: state.selected?.session_id, turnId: state.turn, authGeneration: state.authGeneration,
       authenticated: state.authenticated, connected: state.connected && !state.loading, label: agentLabel() }),
     expire, ensureFresh: () => sessionAuth.ensureFresh(), dispatch: dispatchVoicePrompt, readHistory: readVoiceHistory,
     selectSession: selectVoiceSession, waitForSession: waitForVoiceSession,

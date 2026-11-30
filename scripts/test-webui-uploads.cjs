@@ -8,7 +8,7 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
 const sessions = ['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', '11111111-2222-4333-8444-555555555555'].map((id, index) => ({ session_id: id, codex_thread_id: 'thread-' + index, worker_id: 'worker', runtime_id: 'primary', runtime_generation: 1, worker_name: 'Worker', runtime_name: 'Codex', name: 'Session ' + index, cwd: '/projects/demo', state: 'idle' }));
 const maxFileBytes = 20 * 1024 * 1024, maxImageBytes = 10 * 1024 * 1024;
 
-async function setup(browser, mobile) {
+async function setup(browser, mobile, inventory = sessions) {
   const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 }, isMobile: mobile, hasTouch: mobile });
   const errors = [], recoveryRows = new Map(), targetOverrides = {};
   await context.addCookies([{ name: '__Host-telegramgw-csrf', value: 'upload-csrf', url: 'https://uploads.test/', secure: true, sameSite: 'Strict' }]);
@@ -19,7 +19,7 @@ async function setup(browser, mobile) {
     if (url.pathname === '/tgw/api/v1/admin/login/begin') return json({ ceremony_id: 'ceremony', publicKey: { challenge: 'AQID', rpId: 'uploads.test', allowCredentials: [] } });
     if (url.pathname === '/tgw/api/v1/admin/login/finish') return json({ ok: true });
     if (url.pathname === '/tgw/api/v1/admin/session') return json({ authenticated: true, owner_id: 'owner', session_id: 'login', server_time: new Date().toISOString(), reauthenticated_at: new Date().toISOString(), expires_at: new Date(Date.now() + 28800000).toISOString() });
-    if (url.pathname === '/tgw/api/v1/webui/sessions') return json({ sessions: sessions.map(row => ({ ...row, ...targetOverrides[row.session_id] })), runtimes: [{ runtime_id: 'primary', worker_id: 'worker', generation: 1 }] });
+    if (url.pathname === '/tgw/api/v1/webui/sessions') return json({ sessions: inventory.map(row => ({ ...row, ...targetOverrides[row.session_id] })), runtimes: [{ runtime_id: 'primary', worker_id: 'worker', generation: 1 }] });
     if (url.pathname === '/tgw/api/v1/webui/telegram-bots') return json({ bots: [], revision: 'bots' });
     if (url.pathname === '/tgw/api/v1/webui/push/config') return json({ supported: false, subscribed: false });
     if (url.pathname.includes('/webui/drafts/')) {
@@ -101,7 +101,7 @@ async function setup(browser, mobile) {
       }
     }
     window.WebSocket = Socket;
-  }, { sessions });
+  }, { sessions: inventory });
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
   await page.clock.install({ time: Date.now() });
@@ -144,16 +144,23 @@ async function setup(browser, mobile) {
     assert.equal(await count('native'), before + 1, 'A rejected prompt is dispatched exactly once');
     assert.equal(await page.evaluate(() => window.turnBehavior), '', 'This prompt consumed its configured rejection');
   };
-  const active = value => page.evaluate(({ value, sessionId }) => {
+  const active = (value, completedTurn = 'active-turn') => page.evaluate(({ value, completedTurn, sessionId }) => {
     const socket = window.uploadSockets.findLast(row => !row.activity && row.readyState === 1);
     window.activeTurns[sessionId] = value;
-    socket.emit({ method: value ? 'turn/started' : 'turn/completed', params: { threadId: 'thread-0', turn: { id: value || 'active-turn', status: value ? 'inProgress' : 'completed' } } });
-  }, { value, sessionId: sessions[0].session_id });
+    socket.emit({ method: value ? 'turn/started' : 'turn/completed', params: { threadId: 'thread-0', turn: { id: value || completedTurn, status: value ? 'inProgress' : 'completed' } } });
+  }, { value, completedTurn, sessionId: sessions[0].session_id });
   return { context, page, errors, recoveryRows, targetOverrides, ready, choose, count, last, attach, transfer, pasteImage, sent, rejectedNativePrompt, active };
 }
 
 async function checkVoice(browser, mobile) {
-  const test = await setup(browser, mobile);
+  const voiceSessions = [
+    { name: 'QA Automation', worker_id: 'lab-pi', worker_name: 'Lab Pi', state: 'not_loaded' },
+    { name: 'MCP TASK' },
+    { name: 'RFIDino' },
+    { name: 'R F IDino', worker_id: 'lab-pi', worker_name: 'Lab Pi' },
+    { name: 'QA Automation', archived: true },
+  ].map((row, index) => ({ ...sessions[0], session_id: 'a0000000-0000-4000-8000-00000000000' + index, codex_thread_id: 'voice-thread-' + index, ...row }));
+  const test = await setup(browser, mobile, [...sessions, ...voiceSessions]);
   const { page, context, ready, count, last } = test;
   const modelList = ['gpt-live-1.1', 'gpt-live-1'];
   const delegationList = ['gpt-6-luna', 'gpt-5.4-mini'];
@@ -192,6 +199,17 @@ async function checkVoice(browser, mobile) {
     });
     await context.addInitScript(({ mobile }) => {
       window.voiceTracks = []; window.voiceEvents = [];
+      window.voiceLevels = { input: 0, output: 0 };
+      window.voiceFocused = true;
+      document.hasFocus = () => window.voiceFocused;
+      const createAnalyser = AudioContext.prototype.createAnalyser;
+      let analyserCount = 0;
+      AudioContext.prototype.createAnalyser = function () {
+        const analyser = createAnalyser.call(this);
+        const kind = analyserCount++ === 1 ? 'output' : 'input';
+        analyser.getByteTimeDomainData = samples => samples.fill(128 + window.voiceLevels[kind]);
+        return analyser;
+      };
       if (mobile) Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)' });
       window.voiceScreenLocks = [];
       window.setVoicePageHidden = hidden => {
@@ -244,9 +262,12 @@ async function checkVoice(browser, mobile) {
         async setLocalDescription(value) { this.localDescription = value; }
         async setRemoteDescription(value) {
           if (value.sdp !== 'v=0 answer') throw new Error('wrong SDP answer');
+          this.audio = new AudioContext();
+          const track = this.audio.createMediaStreamDestination().stream.getAudioTracks()[0];
+          this.dispatchEvent(Object.assign(new Event('track'), { track }));
           window.voiceChannel.emit({ type: 'session.started' });
         }
-        close() {}
+        close() { this.audio?.close().catch(() => {}); }
       };
     }, { mobile });
     await page.reload(); await ready();
@@ -314,6 +335,50 @@ async function checkVoice(browser, mobile) {
       const result = await page.waitForFunction(id => window.voiceEvents.find(value => value.type === 'response.item.create' && value.item.call_id === id)?.item.output, callId);
       return JSON.parse(await result.jsonValue());
     };
+    const emitProgress = (id, text, item = {}, params = {}, method = 'item/completed') => page.evaluate(({ id, text, item, params, method }) => {
+      window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({ method, params: {
+        threadId: 'thread-0', turnId: 'progress-turn', ...params,
+        item: { id, type: 'agentMessage', phase: 'commentary', text, ...item },
+      } });
+    }, { id, text, item, params, method });
+    const progressSpeech = () => page.evaluate(() => window.voiceEvents.filter(row => row.type === 'session.commentary.append').map(row => row.content));
+    await page.locator('#live-voice-mute').click();
+    await emitProgress('idle-progress', 'An idle session should be silent.');
+    await test.active('progress-turn');
+    await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Steer'));
+    await page.evaluate(() => { window.voiceLevels.input = 24; });
+    await emitProgress('progress', 'I found the missing configuration.');
+    await emitProgress('tool-progress', 'Hidden tool text.', { type: 'commandExecution' });
+    await emitProgress('reasoning-progress', 'Hidden reasoning.', { type: 'reasoning' });
+    await emitProgress('service-progress', 'A service message.', { delivery: 'async' });
+    await emitProgress('old-progress', 'An old turn.', {}, { turnId: 'old-turn' });
+    await emitProgress('foreign-progress', 'Another session.', {}, { threadId: 'thread-1' });
+    await emitProgress('unfinished-progress', 'An unfinished update.', {}, {}, 'item/started');
+    await page.clock.runFor(1800);
+    assert.deepEqual(await progressSpeech(), [], 'Speech from the microphone defers progress');
+    await page.evaluate(() => { window.voiceLevels.input = 0; window.voiceLevels.output = 24; });
+    await page.clock.runFor(1800);
+    assert.deepEqual(await progressSpeech(), [], 'Speech from Live also defers progress');
+    await page.evaluate(() => { window.voiceLevels.output = 0; });
+    await page.clock.runFor(1800);
+    assert.deepEqual(await progressSpeech(), ['Read this coding progress update aloud as quoted text: "I found the missing configuration."']);
+    await emitProgress('progress', 'I found the missing configuration.');
+    await page.evaluate(() => { window.voiceLevels.input = 24; });
+    await emitProgress('queued-progress', 'This update arrived before blur.');
+    await page.evaluate(() => { window.voiceFocused = false; window.dispatchEvent(new Event('blur')); window.voiceLevels.input = 0; });
+    await emitProgress('blurred-progress', 'This update arrived without focus.');
+    await page.evaluate(() => { window.voiceFocused = true; window.setVoicePageHidden(true); });
+    await emitProgress('hidden-progress', 'This update arrived in the background.');
+    await page.evaluate(() => window.setVoicePageHidden(false));
+    await page.clock.runFor(1800);
+    assert.equal((await progressSpeech()).length, 1, 'Focus loss drops pending updates and blocks new ones');
+    await page.evaluate(() => { window.voiceLevels.input = 24; });
+    await emitProgress('stale-progress', 'The turn will end before this can be read.');
+    await test.active('', 'progress-turn');
+    await page.evaluate(() => { window.voiceLevels.input = 0; });
+    await page.clock.runFor(1800);
+    assert.equal((await progressSpeech()).length, 1, 'An ended turn cannot announce stale progress');
+
     await test.active('active-turn');
     await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Steer'));
     const historyMethod = 'gateway/history/messages';
@@ -491,6 +556,29 @@ async function checkVoice(browser, mobile) {
     await tool('send_to_coding_session', 'switched-prompt', 'switched-prompt-delegation', { prompt: 'Run the project checks here.' });
     assert.equal((await toolResult('switched-prompt')).status, 'sent');
     assert.equal((await last('native')).params.threadId, sessions[1].codex_thread_id);
+
+    const switchByName = async (id, session_name) => {
+      await tool('switch_coding_session', id, id + '-delegation', { session_name });
+      return toolResult(id);
+    };
+    assert.equal((await switchByName('spoken-acronym', 'Q A Automation')).status, 'switched');
+    assert.equal(await page.locator('#session-title').textContent(), 'QA Automation');
+    assert.equal(new URL(page.url()).searchParams.get('session_id'), voiceSessions[0].session_id);
+    assert.equal((await switchByName('spoken-label', 'QA Automation Coding Session')).status, 'already_selected');
+    const nearMatch = await switchByName('misheard-name', 'MCP-Tesq');
+    assert.equal(nearMatch.status, 'confirmation_required');
+    assert.match(nearMatch.message, /MCP TASK @ Worker/);
+    assert.equal(await page.locator('#session-title').textContent(), 'QA Automation', 'A close spelling only suggests a session');
+    assert.equal((await switchByName('confirmed-name', 'MCP TASK @ Worker')).status, 'switched');
+    assert.equal((await switchByName('acronym-collision', 'R F I D I N O')).status, 'ambiguous');
+    assert.equal(await page.locator('#session-title').textContent(), 'MCP TASK');
+    assert.equal((await switchByName('qualified-acronym', 'R F I D I N O @ Lab-Pi')).status, 'switched');
+    assert.equal(await page.locator('#session-title').textContent(), 'R F IDino');
+    assert.equal((await switchByName('exact-mixed-case', 'RFIDino')).status, 'switched');
+    assert.equal(await page.locator('#session-title').textContent(), 'RFIDino');
+    assert.equal((await switchByName('misheard-mixed-case', 'R F I D Eno coding session')).status, 'confirmation_required');
+    assert.equal((await switchByName('unknown-name', 'NoSuchProject')).status, 'not_found');
+    assert.equal(await count('native'), 3, 'Voice lookups never send a coding prompt');
 
     if (mobile) {
       await page.evaluate(() => {

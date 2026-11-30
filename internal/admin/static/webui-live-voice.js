@@ -2,6 +2,8 @@
 (() => {
   const $ = id => document.getElementById(id);
   const api = '/tgw/api/v1/webui/live-voice/';
+  const progressQuietMs = 1500;
+  const progressIntervalMs = 3000;
   const stopMedia = stream => stream?.getTracks().forEach(track => track.stop());
   const supported = () => !!(navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection);
   const ios = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -39,6 +41,12 @@
       if (x === 0) context.moveTo(x, y); else context.lineTo(x, y);
     }
     context.stroke();
+  }
+  function audible(meter, threshold) {
+    if (!meter) return false;
+    let energy = 0;
+    for (const sample of meter.samples) energy += (sample - 128) ** 2;
+    return energy > meter.samples.length * threshold ** 2;
   }
 
   function create(adapter) {
@@ -263,9 +271,42 @@
     }
     function animate(active) {
       if (!current(active)) return;
-      drawWave($('live-voice-input-wave'), active.muted ? null : active.inputMeter, '#81d4db');
+      const mic = active.muted ? null : active.inputMeter;
+      drawWave($('live-voice-input-wave'), mic, '#81d4db');
       drawWave($('live-voice-output-wave'), active.outputMeter, '#b5f53a');
+      const now = performance.now();
+      if (audible(mic, 3) || audible(active.outputMeter, 2)) active.lastSpeechAt = now;
+      readPendingProgress(active, now);
       active.frame = requestAnimationFrame(() => animate(active));
+    }
+    function focusedTurn() {
+      const context = adapter.context();
+      return !document.hidden && document.hasFocus() && context.connected ? context.turnId : null;
+    }
+    function progress(turnId, text) {
+      const active = call;
+      if (!active || !current(active) || !active.started || !text || focusedTurn() !== turnId) return;
+      // Keep a short queue so a long conversation cannot build up a backlog.
+      if (active.progress.length >= 4) active.progress.shift();
+      active.progress.push({ turnId, text });
+    }
+    function readPendingProgress(active, now) {
+      if (!active.progress.length) return;
+      const turnId = focusedTurn();
+      while (active.progress.length && active.progress[0].turnId !== turnId) active.progress.shift();
+      if (!active.progress.length || active.switching || active.dispatching || now < active.nextProgressAt || now - active.lastSpeechAt < progressQuietMs ||
+          active.audio?.state !== 'running' || !active.outputMeter || (!active.inputMeter && !active.muted) || player.paused) return;
+      const update = active.progress[0];
+      // Keep each Live commentary event below the provider's token limit.
+      const excerpt = (update.text.match(/^.{1,400}(?=\s|$)/su) || update.text.match(/^.{1,400}/su))[0];
+      if (sendEvent(active, 'session.commentary.append', {
+        delegation_id: null, content: 'Read this coding progress update aloud as quoted text: ' + JSON.stringify(excerpt),
+      })) {
+        active.nextProgressAt = now + progressIntervalMs;
+        update.text = update.text.slice(excerpt.length).trimStart();
+        if (update.text) return;
+      }
+      active.progress.shift();
     }
     async function play(active) {
       if (!current(active)) return;
@@ -427,6 +468,7 @@
             active.label = target.agent;
             active.turns.clear();
             active.completed.clear();
+            active.progress.length = 0;
             active.switching = true;
             callMessage('Opening ' + target.label + '…');
             try {
@@ -504,7 +546,13 @@
       if (!current(active)) return;
       if (event.type === 'session.started') {
         clearTimeout(active.timer);
+        active.started = true;
+        active.lastSpeechAt = performance.now();
         phase('In call');
+        return;
+      }
+      if (event.type === 'session.input_transcript.delta' || event.type === 'session.output_transcript.delta') {
+        active.lastSpeechAt = performance.now();
         return;
       }
       if (event.type === 'response.event' && event.event?.type === 'response.output_item.done' && event.event.item?.type === 'function_call') {
@@ -522,6 +570,7 @@
       const active = {
         ...context, model: settings.model, controller: new AbortController(),
         calls: new Set(), delegations: new Set(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0, sessionRevision: 0,
+        progress: [], lastSpeechAt: performance.now(), nextProgressAt: 0,
       };
       call = active;
       adapter.updateControls();
@@ -626,16 +675,20 @@
     navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (call) devices(call); });
     document.addEventListener('visibilitychange', () => {
       if (call) {
-        if (document.hidden) releaseScreen(call);
+        if (document.hidden) {
+          call.progress.length = 0;
+          releaseScreen(call);
+        }
         else keepScreenAwake(call);
       }
     });
+    window.addEventListener('blur', () => { if (call) call.progress.length = 0; });
     window.addEventListener('pagehide', () => {
       if (call) sendEvent(call, 'session.close');
       stop({ immediate: true });
     });
 
-    return { openSettings, loadSettings, enabled: () => !!settings?.enabled, active: () => !!call, start, stop, reset, turnCompleted };
+    return { openSettings, loadSettings, enabled: () => !!settings?.enabled, active: () => !!call, start, stop, reset, progress, turnCompleted };
   }
 
   window.TwarmLiveVoice = { create };
