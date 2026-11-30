@@ -64,7 +64,7 @@ func (s *Server) liveVoiceModels(w http.ResponseWriter, r *http.Request) {
 		liveVoiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string][]string{"models": models})
+	writeJSON(w, http.StatusOK, models)
 }
 
 func (s *Server) liveVoiceCall(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +179,7 @@ func liveVoiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, audio.ErrLiveDisabled), errors.Is(err, audio.ErrLiveChanged), errors.Is(err, audio.ErrLiveLanguageDisabled):
 		status = http.StatusConflict
-	case errors.Is(err, audio.ErrLiveKey), errors.Is(err, audio.ErrLiveModel), errors.Is(err, audio.ErrLiveLanguageInput):
+	case errors.Is(err, audio.ErrLiveKey), errors.Is(err, audio.ErrLiveModel), errors.Is(err, audio.ErrLiveDelegationModel), errors.Is(err, audio.ErrLiveLanguageInput):
 		status = http.StatusBadRequest
 	case errors.Is(err, audio.ErrLiveStorage):
 		status = http.StatusInternalServerError

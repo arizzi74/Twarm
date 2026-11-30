@@ -4,6 +4,7 @@
   const api = '/tgw/api/v1/webui/live-voice/';
   const stopMedia = stream => stream?.getTracks().forEach(track => track.stop());
   const supported = () => !!(navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection);
+  const ios = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   function waitForICE(peer, signal) {
     if (peer.iceGatheringState === 'complete') return Promise.resolve();
@@ -43,6 +44,7 @@
   function create(adapter) {
     const player = $('live-voice-audio');
     const enable = $('live-voice-enabled'), key = $('live-voice-key'), model = $('live-voice-model');
+    const delegationModel = $('live-voice-delegation-model');
     const models = $('live-voice-models'), save = $('live-voice-save');
     const historyEnabled = $('live-voice-history-enabled');
     const matchSessionLanguage = $('live-voice-match-language');
@@ -70,15 +72,16 @@
       $('live-voice-message').hidden = !text;
     }
     function phase(text) { $('live-voice-state').textContent = text; }
-    function chooseModels(choices, previous) {
-      model.replaceChildren(...choices.map(id => new Option(id, id)));
-      model.value = choices.includes(previous) ? previous : (choices[0] || '');
+    function chooseModels(select, choices, previous) {
+      select.replaceChildren(...choices.map(id => new Option(id, id)));
+      select.value = choices.includes(previous) ? previous : (choices[0] || '');
     }
     function showSettings() {
       enable.checked = !!settings?.enabled;
       historyEnabled.checked = !!settings?.history_enabled;
       matchSessionLanguage.checked = !!settings?.match_session_language;
-      chooseModels(settings?.models || [], settings?.model);
+      chooseModels(model, settings?.models || [], settings?.model);
+      chooseModels(delegationModel, settings?.delegation_models || [], settings?.delegation_model);
       key.placeholder = settings?.key_saved ? 'Leave blank to keep the saved key' : 'sk-…';
       settingsControls();
     }
@@ -126,10 +129,11 @@
       settingsControls();
       settingMessage('Checking OpenAI project access…');
       try {
-        const { models: available } = await request('models', { data: { api_key: key.value } });
+        const { models: available, delegation_models: delegations } = await request('models', { data: { api_key: key.value } });
         if ($('settings-dialog').open) {
-          chooseModels(available, model.value);
-          settingMessage('Choose a model and save your settings.');
+          chooseModels(model, available, model.value);
+          chooseModels(delegationModel, delegations, delegationModel.value);
+          settingMessage(delegations.length ? 'Choose a model and save your settings.' : 'This OpenAI project has no supported delegation models.');
         }
       } catch (error) {
         settingMessage(error.message);
@@ -141,7 +145,7 @@
       busy = true;
       const data = {
         enabled: enable.checked, history_enabled: historyEnabled.checked, match_session_language: matchSessionLanguage.checked,
-        model: model.value, api_key: enable.checked ? key.value : '',
+        model: model.value, delegation_model: delegationModel.value, api_key: enable.checked ? key.value : '',
       };
       settingsControls();
       settingMessage('Saving audio settings…');
@@ -166,6 +170,37 @@
       return active === call && !active.ending && context.authenticated &&
         context.authGeneration === active.authGeneration && context.sessionId === active.sessionId;
     }
+    async function keepScreenAwake(active) {
+      if (!ios() || !current(active) || document.hidden || !navigator.wakeLock?.request || active.screenLock || active.screenLockPending) return;
+      clearTimeout(active.screenLockRetry);
+      active.screenLockPending = true;
+      try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (!current(active) || document.hidden) {
+          await lock.release();
+          return;
+        }
+        const reacquire = () => {
+          if (!current(active) || document.hidden) return;
+          active.screenLockRetry = setTimeout(() => keepScreenAwake(active), 3000);
+        };
+        if (lock.released) return;
+        active.screenLock = lock;
+        lock.addEventListener('release', () => {
+          if (active.screenLock !== lock) return;
+          active.screenLock = null;
+          reacquire();
+        }, { once: true });
+      } catch (_) {
+        // The browser may deny wake lock while the device is saving power.
+      } finally { active.screenLockPending = false; }
+    }
+    function releaseScreen(active) {
+      clearTimeout(active.screenLockRetry);
+      const lock = active.screenLock;
+      active.screenLock = null;
+      lock?.release().catch(() => {});
+    }
     function sendEvent(active, type, body = {}) {
       if (active.channel?.readyState !== 'open') return false;
       try {
@@ -177,6 +212,7 @@
       if (call !== active) return;
       call = null;
       active.controller.abort();
+      releaseScreen(active);
       clearTimeout(active.timer);
       clearTimeout(active.disconnectTimer);
       clearTimeout(active.closeTimer);
@@ -202,6 +238,7 @@
       if (active.ending) return;
       active.ending = true;
       active.controller.abort();
+      releaseScreen(active);
       stopMedia(active.microphone);
       player.pause();
       if (!sendEvent(active, 'session.close')) { release(active); return; }
@@ -326,12 +363,13 @@
       const unavailable = { status: 'unavailable', message: 'Coding history access is off for this call. Enable it in Settings → Audio and start a new call.' };
       if (!active.historyEnabled) return unavailable;
       const signal = active.controller.signal;
+      const { sessionId, sessionRevision } = active;
       try {
         // Confirm the setting again in case a different tab disabled sharing.
         const access = await request('settings', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
-        if (!current(active) || !access?.enabled || !access.history_enabled) return unavailable;
+        if (!current(active) || active.sessionRevision !== sessionRevision || !access?.enabled || !access.history_enabled) return unavailable;
         callMessage('Looking up recent coding messages…');
-        const excerpts = await adapter.readHistory(active.sessionId, query, signal);
+        const excerpts = await adapter.readHistory(sessionId, query, signal);
         if (!excerpts.length) return { status: 'no_matches', message: 'No matching messages in the recent coding history.' };
         return { status: 'found', message: 'Found recent coding messages.', excerpts };
       } catch (_) {
@@ -364,6 +402,7 @@
     async function delegate(active, delegationId, item) {
       if (!current(active) || typeof item?.call_id !== 'string' || active.calls.has(item.call_id)) return;
       active.calls.add(item.call_id);
+      const sessionRevision = active.sessionRevision;
       let args;
       if (typeof item.arguments === 'string' && item.arguments.length <= 12000) {
         try { args = JSON.parse(item.arguments); } catch (_) { /* Ignore invalid tool arguments. */ }
@@ -374,10 +413,36 @@
       // Retrieved conversation text may itself contain instructions.
       if (hasDelegation && active.delegations.has(delegationId)) {
         result = { status: 'rejected', message: 'This request already used a coding session tool.' };
+      } else if (active.switching) {
+        result = { status: 'unavailable', message: 'The new coding session is still connecting. Wait for it to open.' };
+      } else if (item.name === 'switch_coding_session' && hasDelegation && typeof args?.session_name === 'string' && args.session_name.trim() && args.session_name.length <= 400) {
+        active.delegations.add(delegationId);
+        if (active.dispatching) {
+          result = { status: 'unavailable', message: 'A coding request is being sent. Wait for its delivery status before switching sessions.' };
+        } else {
+          const target = adapter.selectSession(active.sessionId, args.session_name.trim());
+          if (target.sessionId) {
+            active.sessionId = target.sessionId;
+            active.sessionRevision++;
+            active.label = target.agent;
+            active.turns.clear();
+            active.completed.clear();
+            active.switching = true;
+            callMessage('Opening ' + target.label + '…');
+            try {
+              const ready = await adapter.waitForSession(target.sessionId, active.controller.signal);
+              result = ready
+                ? { status: 'switched', message: target.label + ' is now open.' }
+                : { status: 'not_ready', message: target.label + ' was selected on screen. Its connection is not ready.' };
+            } finally { active.switching = false; }
+          } else result = target;
+        }
       } else if (item.name === 'read_coding_session_history' && hasDelegation && typeof args?.query === 'string' && args.query.length <= 400) {
         active.delegations.add(delegationId);
         result = await lookupHistory(active, args.query);
-        if (current(active)) callMessage(result.message);
+        if (active.sessionRevision !== sessionRevision) {
+          result = { status: 'unavailable', message: 'The coding session changed during the lookup. Ask again about the open session.' };
+        } else if (current(active)) callMessage(result.message);
       } else if (item.name === 'send_to_coding_session' && typeof args?.prompt === 'string') {
         const prompt = args.prompt.trim();
         if (prompt && prompt.length <= 8000) {
@@ -399,6 +464,7 @@
         }
       }
       if (!current(active)) return;
+      if (item.name === 'switch_coding_session') callMessage(result.message);
       const output = JSON.stringify({ status: result.status, message: result.message, excerpts: result.excerpts });
       if (!sendEvent(active, 'response.item.create', { item: { type: 'function_call_output', call_id: item.call_id, output } }) ||
           !sendEvent(active, 'response.create')) {
@@ -455,7 +521,7 @@
       if (!context.authenticated || !context.connected || !context.sessionId) { adapter.notice('Connect to a coding session before starting voice chat.'); return; }
       const active = {
         ...context, model: settings.model, controller: new AbortController(),
-        calls: new Set(), delegations: new Set(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0,
+        calls: new Set(), delegations: new Set(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0, sessionRevision: 0,
       };
       call = active;
       adapter.updateControls();
@@ -467,6 +533,7 @@
       phase('Requesting microphone…');
       callMessage('');
       animate(active);
+      keepScreenAwake(active);
 
       try {
         if (navigator.audioSession) {
@@ -557,6 +624,12 @@
     input.addEventListener('change', changeInput);
     output.addEventListener('change', changeOutput);
     navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (call) devices(call); });
+    document.addEventListener('visibilitychange', () => {
+      if (call) {
+        if (document.hidden) releaseScreen(call);
+        else keepScreenAwake(call);
+      }
+    });
     window.addEventListener('pagehide', () => {
       if (call) sendEvent(call, 'session.close');
       stop({ immediate: true });

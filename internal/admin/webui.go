@@ -109,7 +109,7 @@ func (s *Server) webuiPage(w http.ResponseWriter, r *http.Request) {
 	// Local attachment previews use revocable blob URLs; keep remote and data
 	// images disallowed, and leave the admin console policy unchanged.
 	w.Header().Set("Content-Security-Policy", w.Header().Get("Content-Security-Policy")+"; img-src 'self' blob:; worker-src 'self'; manifest-src 'self'")
-	w.Header().Set("Permissions-Policy", "microphone=(self), speaker-selection=(self)")
+	w.Header().Set("Permissions-Policy", "microphone=(self), speaker-selection=(self), screen-wake-lock=(self)")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(page)
 }

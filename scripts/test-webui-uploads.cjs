@@ -66,6 +66,11 @@ async function setup(browser, mobile) {
           setTimeout(() => reject('This app-server method is not available in the web UI.'), 1);
           return;
         }
+        if (frame.method === 'gateway/history/messages' && window.voiceHistoryChanged) {
+          window.voiceHistoryChanged = false;
+          setTimeout(() => reject('Conversation changed while it was loading. Refresh the conversation.'), 1);
+          return;
+        }
         if (frame.method === 'gateway/history/messages' || frame.method === 'thread/items/list') {
           const pages = frame.method === 'gateway/history/messages' ? window.voiceHistoryPages : window.legacyHistoryPages;
           result = pages?.[frame.params.cursor || ''] || { data: [], nextCursor: null };
@@ -151,7 +156,9 @@ async function checkVoice(browser, mobile) {
   const test = await setup(browser, mobile);
   const { page, context, ready, count, last } = test;
   const modelList = ['gpt-live-1.1', 'gpt-live-1'];
-  const configuration = { enabled: false, history_enabled: false, match_session_language: false, key_saved: false, model: modelList[0], models: modelList };
+  const delegationList = ['gpt-6-luna', 'gpt-5.4-mini'];
+  const configuration = { enabled: false, history_enabled: false, match_session_language: false, key_saved: false,
+    model: modelList[0], models: modelList, delegation_model: delegationList[0], delegation_models: [...delegationList, 'gpt-6-sol'] };
   const translations = [];
   let calls = 0, translationFailure = false;
   try {
@@ -165,10 +172,11 @@ async function checkVoice(browser, mobile) {
           const data = request.postDataJSON();
           assert.equal(data.api_key, 'fixture');
           Object.assign(configuration, { enabled: data.enabled, history_enabled: data.history_enabled,
-            match_session_language: data.match_session_language, key_saved: true, model: data.model });
+            match_session_language: data.match_session_language, key_saved: true, model: data.model,
+            delegation_model: data.delegation_model, delegation_models: delegationList });
         }
         value = configuration;
-      } else if (action === 'models') value = { models: modelList };
+      } else if (action === 'models') value = { models: modelList, delegation_models: delegationList };
       else if (action === 'coding-prompt') {
         translations.push(request.postDataJSON());
         if (translationFailure) return route.fulfill({ status: 502, json: { message: 'Translation unavailable.' } });
@@ -182,8 +190,27 @@ async function checkVoice(browser, mobile) {
       }
       return route.fulfill({ json: value });
     });
-    await context.addInitScript(() => {
+    await context.addInitScript(({ mobile }) => {
       window.voiceTracks = []; window.voiceEvents = [];
+      if (mobile) Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)' });
+      window.voiceScreenLocks = [];
+      window.setVoicePageHidden = hidden => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      Object.defineProperty(navigator, 'wakeLock', { value: { request: async type => {
+        if (type !== 'screen') throw new Error('Unexpected wake lock type');
+        const lock = new EventTarget();
+        lock.released = false;
+        lock.release = async () => {
+          if (lock.released) return;
+          lock.released = true;
+          lock.dispatchEvent(new Event('release'));
+        };
+        window.voiceScreenLocks.push(lock);
+        if (window.holdVoiceScreenLock) await new Promise(resolve => { window.resumeVoiceScreenLock = resolve; });
+        return lock;
+      } } });
       const records = [{ kind: 'audioinput', deviceId: 'usb-mic', label: 'USB mic' },
         { kind: 'audiooutput', deviceId: 'headset', label: 'Headset' }];
       navigator.mediaDevices.enumerateDevices = async () => records;
@@ -221,7 +248,7 @@ async function checkVoice(browser, mobile) {
         }
         close() {}
       };
-    });
+    }, { mobile });
     await page.reload(); await ready();
     await page.locator('#attach-image').click();
     assert.equal(await page.locator('#upload-file').isVisible(), true);
@@ -233,20 +260,38 @@ async function checkVoice(browser, mobile) {
     await page.locator('#live-voice-history-enabled').check();
     assert.equal(await page.locator('#live-voice-match-language').isChecked(), false);
     await page.locator('#live-voice-match-language').check();
+    const delegation = page.getByLabel('Delegation model');
+    assert.equal(await delegation.inputValue(), 'gpt-6-luna');
     await page.locator('#live-voice-key').fill('fixture');
     await page.locator('#live-voice-models').click();
     await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent.includes('Choose a model'));
+    assert.deepEqual(await delegation.locator('option').evaluateAll(options => options.map(option => option.value)), delegationList);
+    await delegation.selectOption(delegationList[1]);
     await page.locator('#live-voice-model').selectOption(modelList[1]);
     await page.locator('#live-voice-save').click();
     await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent === 'Audio settings saved.');
     assert.equal(await page.locator('#live-voice-key').inputValue(), '');
     assert.equal(configuration.match_session_language, true);
+    assert.equal(configuration.delegation_model, delegationList[1]);
+    assert.equal(await delegation.inputValue(), delegationList[1]);
     await page.locator('#close-settings').click();
     await page.locator('#prompt').fill('Unsent typed draft');
     await page.locator('#attach-image').click();
     await page.locator('#start-live-voice').click();
     await page.waitForFunction(() => document.querySelector('#live-voice-state').textContent === 'In call');
     assert.equal(calls, 1);
+    if (mobile) {
+      await page.waitForFunction(() => window.voiceScreenLocks.length === 1 && !window.voiceScreenLocks[0].released);
+      await page.evaluate(() => window.setVoicePageHidden(true));
+      await page.waitForFunction(() => window.voiceScreenLocks[0].released);
+      await page.evaluate(() => window.setVoicePageHidden(false));
+      await page.waitForFunction(() => window.voiceScreenLocks.length === 2 && !window.voiceScreenLocks[1].released);
+      await page.evaluate(() => window.voiceScreenLocks[1].release());
+      await page.clock.fastForward(3100);
+      await page.waitForFunction(() => window.voiceScreenLocks.length === 3 && !window.voiceScreenLocks[2].released);
+    } else {
+      assert.equal(await page.evaluate(() => window.voiceScreenLocks.length), 0);
+    }
     assert.equal(await page.locator('#live-voice-model-label').textContent(), modelList[1]);
     const panel = await page.locator('#live-voice').boundingBox();
     const bar = await page.locator('#session-status').boundingBox();
@@ -371,6 +416,7 @@ async function checkVoice(browser, mobile) {
       session_id: sessions[0].session_id, prompt: 'Count project files.', samples: [
         { role: 'user', text: 'Controlla la configurazione.' },
         { role: 'assistant', text: 'Ho terminato le modifiche.' },
+        { role: 'assistant', text: 'Three files.' },
       ],
     }));
     const translated = await last('native');
@@ -381,17 +427,94 @@ async function checkVoice(browser, mobile) {
     assert.equal(calls, 1, 'Changing the language flag does not restart the call');
     configuration.history_enabled = true;
 
+    await page.evaluate(() => {
+      window.voiceHistoryPages = { '': { data: [
+        { turnId: 'active-turn', item: { type: 'agentMessage', id: 'live-answer', text: 'Stale saved answer.' } },
+        { turnId: 'voice-turn', item: { type: 'agentMessage', id: 'voice-result', text: 'Three files.' } },
+      ] } };
+      window.holdVoiceHistory = true;
+      window.voiceHistoryChanged = true;
+    });
+    await tool('read_coding_session_history', 'fresh-live-lookup', 'fresh-live-delegation', { query: '' });
+    await page.waitForFunction(() => !!window.releaseVoiceHistory);
+    await page.evaluate(() => {
+      const socket = window.uploadSockets.findLast(row => !row.activity && row.readyState === 1);
+      const emit = (method, params) => socket.emit({ method, params: { threadId: 'thread-0', turnId: 'active-turn', ...params } });
+      emit('item/completed', { item: { id: 'live-prompt', type: 'userMessage', content: [
+        { type: 'text', text: 'How far did you get?' },
+        { type: 'text', text: '<codex_internal_context source="scheduler">Internal data</codex_internal_context>' },
+        { type: 'text', text: '[Image]' },
+      ] } });
+      emit('item/completed', { item: { id: 'live-answer', type: 'agentMessage', phase: 'final_answer', text: 'The latest answer just arrived.' } });
+      emit('item/completed', { item: { id: 'live-commentary', type: 'agentMessage', phase: 'commentary', text: 'Hidden progress.' } });
+      emit('item/started', { item: { id: 'streaming', type: 'agentMessage', phase: 'final_answer', text: '' } });
+      emit('item/agentMessage/delta', { itemId: 'streaming', delta: 'An unfinished response.' });
+      window.releaseVoiceHistory();
+      window.releaseVoiceHistory = null;
+    });
+    assert.deepEqual((await toolResult('fresh-live-lookup')).excerpts, [
+      { role: 'assistant', text: 'Three files.' },
+      { role: 'user', text: 'How far did you get?' },
+      { role: 'assistant', text: 'The latest answer just arrived.' },
+    ]);
+    assert.ok((await page.locator('#send').textContent()).includes('Steer'), 'The lookup did not wait for the turn to end');
+
+    await tool('switch_coding_session', 'ambiguous-switch', 'ambiguous-switch-delegation', { session_name: 'session' });
+    assert.equal((await toolResult('ambiguous-switch')).status, 'ambiguous');
+    assert.equal(await page.locator('#session-title').textContent(), 'Session 0');
+
+    await page.evaluate(() => { window.holdVoiceHistory = true; window.originalVoiceChannel = window.voiceChannel; });
+    await tool('read_coding_session_history', 'pre-switch-history', 'pre-switch-delegation', { query: '' });
+    await page.waitForFunction(() => !!window.releaseVoiceHistory);
+    await tool('switch_coding_session', 'switch', 'switch-delegation', { session_name: 'session 1 @ worker' });
+    assert.deepEqual(await toolResult('switch'), { status: 'switched', message: 'Session 1 is now open.' });
+    assert.equal(await page.locator('#session-title').textContent(), 'Session 1');
+    assert.equal(new URL(page.url()).searchParams.get('session_id'), sessions[1].session_id);
+    assert.equal(await page.evaluate(() => window.voiceChannel === window.originalVoiceChannel && window.voiceChannel.readyState === 'open'), true);
+    assert.equal(calls, 1, 'Switching by voice keeps the same Live call');
+    await tool('switch_coding_session', 'already-open', 'already-open-delegation', { session_name: 'Session 1' });
+    assert.equal((await toolResult('already-open')).status, 'already_selected');
+    assert.equal((await toolResult('pre-switch-history')).status, 'unavailable');
+    assert.equal((await toolResult('pre-switch-history')).excerpts, undefined, 'An old lookup cannot share excerpts after the switch');
+    await page.evaluate(() => {
+      window.releaseVoiceHistory();
+      window.releaseVoiceHistory = null;
+      window.voiceHistoryPages = { '': { data: [
+        { turnId: 'destination-turn', item: { type: 'agentMessage', id: 'fresh-destination', text: 'The destination session is ready.' } },
+      ] } };
+    });
+    await tool('read_coding_session_history', 'switched-history', 'switched-history-delegation', { query: '' });
+    assert.deepEqual((await toolResult('switched-history')).excerpts, [{ role: 'assistant', text: 'The destination session is ready.' }]);
+    assert.equal((await last(historyMethod)).params.threadId, sessions[1].codex_thread_id);
+    assert.equal(await count('native'), 2, 'The session switch does not send a coding prompt');
+    configuration.match_session_language = false;
+    await tool('send_to_coding_session', 'switched-prompt', 'switched-prompt-delegation', { prompt: 'Run the project checks here.' });
+    assert.equal((await toolResult('switched-prompt')).status, 'sent');
+    assert.equal((await last('native')).params.threadId, sessions[1].codex_thread_id);
+
+    if (mobile) {
+      await page.evaluate(() => {
+        window.setVoicePageHidden(true);
+        window.holdVoiceScreenLock = true;
+        window.setVoicePageHidden(false);
+      });
+      await page.waitForFunction(() => !!window.resumeVoiceScreenLock);
+    }
     await page.evaluate(() => { window.holdVoiceHistory = true; });
     await tool('read_coding_session_history', 'late-lookup', 'late-delegation', { query: '' });
     await page.waitForFunction(() => !!window.releaseVoiceHistory);
     if (mobile) {
       await page.locator('#show-sessions').click();
-      await page.locator('[data-session-id="' + sessions[1].session_id + '"]').click();
+      await page.locator('[data-session-id="' + sessions[0].session_id + '"]').click();
     } else {
       await page.locator('#live-voice-end').click();
     }
     await page.locator('#live-voice').waitFor({ state: 'hidden' });
     await page.evaluate(() => { window.releaseVoiceHistory(); });
+    if (mobile) {
+      await page.evaluate(() => { window.resumeVoiceScreenLock(); });
+      await page.waitForFunction(() => window.voiceScreenLocks.every(lock => lock.released));
+    }
     assert.equal(await page.evaluate(() => window.voiceEvents.some(value => value.item?.call_id === 'late-lookup')), false, 'A lookup interrupted by ending the call or switching sessions shares no result');
     assert.equal(await page.evaluate(() => window.voiceTracks.every(row => row.track.readyState === 'ended')), true);
     assert.equal(await page.evaluate(() => window.voiceEvents.filter(value => value.type === 'session.close').length), 1);

@@ -18,6 +18,8 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 	}
 	key := "sk-twarm-fixture-key-for-live-voice"
 	models := []string{"gpt-live-1.1", "gpt-live-1"}
+	delegationModels := []string{"gpt-6-luna", "gpt-5.4-mini"}
+	wantDelegation := delegationModels[0]
 	var callRequests int
 	voice.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "api.openai.com" || r.Header.Get("Authorization") != "Bearer "+key {
@@ -27,7 +29,7 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		var result string
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
-			result = `{"data":[{"id":"gpt-live-1"},{"id":"gpt-live-transcribe"},{"id":"gpt-live-1.1"}]}`
+			result = `{"data":[{"id":"gpt-live-1"},{"id":"gpt-live-transcribe"},{"id":"gpt-live-1.1"},{"id":"gpt-5.4-mini"},{"id":"gpt-6-luna"},{"id":"gpt-6.2-astra"}]}`
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/live/sessions":
 			callRequests++
 			var payload struct {
@@ -38,7 +40,9 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 					SafetyIdentifier string `json:"safety_identifier"`
 					Delegation       struct {
 						Responses struct {
-							Tools []struct{ Name string }
+							Model     string
+							Reasoning struct{ Effort string }
+							Tools     []struct{ Name string }
 						}
 					}
 				}
@@ -49,10 +53,13 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 				t.Fatalf("invalid WebRTC configuration: %+v, %v", payload, err)
 			}
 			tools := payload.Session.Delegation.Responses.Tools
-			if callRequests == 1 && (len(tools) != 1 || tools[0].Name != liveTool) {
-				t.Fatal("the default call exposed tools other than coding delegation")
+			if backend := payload.Session.Delegation.Responses; backend.Model != wantDelegation || backend.Reasoning.Effort != "medium" {
+				t.Fatalf("unexpected delegation model or effort: %q / %q", backend.Model, backend.Reasoning.Effort)
 			}
-			if callRequests == 2 && (len(tools) != 2 || tools[1].Name != "read_coding_session_history") {
+			if callRequests == 1 && (len(tools) != 2 || tools[0].Name != liveTool || tools[1].Name != liveSwitchTool) {
+				t.Fatal("the default call did not expose the expected coding tools")
+			}
+			if callRequests == 2 && (len(tools) != 3 || tools[2].Name != "read_coding_session_history") {
 				t.Fatal("the opted-in call did not expose history lookup")
 			}
 			status = http.StatusCreated
@@ -66,7 +73,8 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatalf("a disabled call should be rejected, got %v", err)
 	}
 	got, err := voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, Model: models[0], APIKey: key})
-	if err != nil || !got.KeySaved || got.HistoryEnabled || got.MatchSessionLanguage || !reflect.DeepEqual(got.Models, models) {
+	if err != nil || !got.KeySaved || got.HistoryEnabled || got.MatchSessionLanguage || !reflect.DeepEqual(got.Models, models) ||
+		got.DelegationModel != delegationModels[0] || !reflect.DeepEqual(got.DelegationModels, delegationModels) {
 		t.Fatalf("invalid model settings: %+v, %v", got, err)
 	}
 	encoded, err := json.Marshal(got)
@@ -89,21 +97,45 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatalf("invalid call answer: %+v, %v", call, err)
 	}
 	optIn := true
-	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, HistoryEnabled: &optIn, MatchSessionLanguage: &optIn})
-	if err != nil || !got.HistoryEnabled || !got.MatchSessionLanguage {
+	if _, err := voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, DelegationModel: "gpt-6-sol"}); err != ErrLiveDelegationModel {
+		t.Fatalf("delegation model unavailable to the project was accepted: %v", err)
+	}
+	wantDelegation = delegationModels[1]
+	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, HistoryEnabled: &optIn, MatchSessionLanguage: &optIn, DelegationModel: wantDelegation})
+	if err != nil || !got.HistoryEnabled || !got.MatchSessionLanguage || got.DelegationModel != wantDelegation {
 		t.Fatalf("voice opt-ins were not saved: %+v, %v", got, err)
 	}
 	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true})
-	if err != nil || !got.MatchSessionLanguage {
-		t.Fatalf("omitting the language setting changed it: %+v, %v", got, err)
+	if err != nil || !got.MatchSessionLanguage || got.DelegationModel != wantDelegation {
+		t.Fatalf("an older settings client changed an omitted setting: %+v, %v", got, err)
 	}
 	reopened, err = NewLiveVoice(dir)
-	if err != nil || !reopened.Settings().MatchSessionLanguage {
-		t.Fatal("language matching did not survive reopening")
+	if err != nil || !reopened.Settings().MatchSessionLanguage || reopened.Settings().DelegationModel != wantDelegation {
+		t.Fatal("saved settings did not survive reopening")
 	}
 	call, err = voice.Start(t.Context(), "v=0\r\n", "hashed-owner")
 	if err != nil || !call.HistoryEnabled || callRequests != 2 {
 		t.Fatalf("the opted-in call could not read history: %+v, %v", call, err)
+	}
+}
+
+func TestLiveVoiceLoadsDelegationDefaultsFromOlderSettings(t *testing.T) {
+	dir := t.TempDir()
+	voice, err := NewLiveVoice(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `{"enabled":true,"history_enabled":true,"api_key":"sk-twarm-legacy-key-fixture","model":"gpt-live-1","models":["gpt-live-1"]}`
+	if err := os.WriteFile(voice.path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	voice, err = NewLiveVoice(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := voice.Settings()
+	if !settings.Enabled || !settings.HistoryEnabled || settings.Model != "gpt-live-1" || settings.DelegationModel != "gpt-6-luna" {
+		t.Fatalf("unexpected migration: %+v", settings)
 	}
 }
 
@@ -146,7 +178,7 @@ func TestLiveVoiceMatchesCodingLanguage(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload.Model != liveTextModel || payload.Store == nil || *payload.Store || !payload.Text.Format.Strict ||
+		if payload.Model != liveTranslationModel || payload.Store == nil || *payload.Store || !payload.Text.Format.Strict ||
 			json.Unmarshal([]byte(payload.Input), &request) != nil || !reflect.DeepEqual(request, input) {
 			t.Fatalf("invalid translation request: %+v", payload)
 		}

@@ -76,6 +76,9 @@ func TestComposedGatewayBrowserRoutes(t *testing.T) {
 			if tc.securityHeaders && (response.Header().Get("Content-Security-Policy") == "" || response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("X-Content-Type-Options") != "nosniff") {
 				t.Fatalf("browser route lost security headers: %v", response.Header())
 			}
+			if tc.method == "GET" && tc.path == "/tgw/webui/" && !strings.Contains(response.Header().Get("Permissions-Policy"), "screen-wake-lock=(self)") {
+				t.Fatal("the Web UI does not permit a screen wake lock for a call")
+			}
 		})
 	}
 }

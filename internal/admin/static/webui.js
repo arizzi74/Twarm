@@ -2115,13 +2115,13 @@
       if (state.refreshAgain && state.authenticated) { state.refreshAgain = false; queueMicrotask(refreshSessions); }
     }
   }
-  function selectSession(session) {
+  function selectSession(session, { keepVoice = false } = {}) {
     showSessions(false);
     telegramBotStatus();
     if (sessionUUID.test(session.session_id)) notificationLocation(session.session_id);
     const revealed = revealWorkerSessions(session);
     if (state.selected?.session_id === session.session_id && state.connected) { if (revealed) renderSessions(); return; }
-    if (state.selected?.session_id !== session.session_id) voiceUI?.stop();
+    if (!keepVoice && state.selected?.session_id !== session.session_id) voiceUI?.stop();
     closeAddMenu();
     window.CodexDiagrams?.clear();
     commandUI?.sessionChanged();
@@ -2161,6 +2161,50 @@
     renderSessions();
     notice();
     connect(state.generation);
+  }
+  function selectVoiceSession(sessionId, spokenName) {
+    if (!state.authenticated || state.selected?.session_id !== sessionId) {
+      return { status: 'unavailable', message: 'The active coding session changed. Ask again with the target session name.' };
+    }
+    const normalize = value => clean(value).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') || '';
+    const [name, qualifier] = spokenName.split(/\s+@\s*/, 2).map(normalize);
+    const candidates = state.sessions.filter(session => !session.archived && !session.deleted &&
+      (!qualifier || normalize(session.worker_name || '') === qualifier));
+    const exact = name ? candidates.filter(session => normalize(title(session)) === name) : [];
+    const matches = exact.length || !name ? exact : candidates.filter(session => normalize(title(session)).includes(name));
+    if (!matches.length) return { status: 'not_found', message: 'I could not find that session. Ask for the exact session name.' };
+    if (matches.length > 1) {
+      const choices = matches.slice(0, 4).map(session => clean(title(session)) + ' on ' + clean(session.worker_name || session.runtime_name || 'its worker'));
+      return { status: 'ambiguous', message: 'Several sessions match. Ask which one to open. Matches include ' + choices.join(', ') + '.' };
+    }
+    const session = matches[0];
+    const label = clean(title(session));
+    if (session.session_id === sessionId) {
+      const message = state.connected && !state.loading ? label + ' is already open.' : label + ' is already selected on screen.';
+      return { status: 'already_selected', message };
+    }
+    selectSession(session, { keepVoice: true });
+    return { sessionId: session.session_id, label, agent: agentLabel(session) };
+  }
+  function waitForVoiceSession(sessionId, signal) {
+    return new Promise(resolve => {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+      const status = $('connection');
+      const observer = new MutationObserver(check);
+      const stop = () => finish(false);
+      function finish(ready) {
+        observer.disconnect();
+        deadline.removeEventListener('abort', stop);
+        resolve(ready);
+      }
+      function check() {
+        if (deadline.aborted || !state.authenticated || state.selected?.session_id !== sessionId || status.dataset.state === 'error') finish(false);
+        else if (state.connected && !state.loading) finish(true);
+      }
+      observer.observe(status, { attributes: true, attributeFilter: ['data-state'] });
+      deadline.addEventListener('abort', stop, { once: true });
+      check();
+    });
   }
   function connect(generation) {
     if (generation !== state.generation || state.stopped || !state.selected) return;
@@ -2494,6 +2538,12 @@
       _liveObserved: previous?._liveObserved === true || source === 'live',
       _terminalTurnStatus: turnComplete ? turn.status : previous?._terminalTurnStatus,
     };
+    // Voice history can use a full, worker-redacted reply as soon as the item
+    // arrives, even before it is saved. Token deltas have separate redaction
+    // and can split a sensitive value, so never use their concatenated text.
+    if (source === 'live' && incoming.type === 'agentMessage' && typeof incoming.text === 'string' && (incoming._complete || turnComplete)) {
+      value._voiceReply = incoming.text;
+    }
     // A complete native output replaces the bounded stream preview. Keep a
     // truncation notice only when the newly supplied output is itself partial.
     if (!stale && value._complete && ['aggregatedOutput', 'output'].some(field => typeof incoming[field] === 'string')) value._truncated = incoming._truncated === true;
@@ -2505,7 +2555,7 @@
     // Codex history can prefix actual user input with recognized context wrappers.
     // Context-only items must not dismiss unanswered questions.
     for (let i = 0; i < 32; i++) {
-      const wrapper = value.match(/^<(user_instructions|environment_context|skill|user_shell_command|turn_aborted|subagent_notification|recommended_plugins|goal_context|external_[A-Za-z0-9_]+)(?:\s[^>]*)?>/i);
+      const wrapper = value.match(/^<(user_instructions|environment_context|skill|user_shell_command|turn_aborted|subagent_notification|recommended_plugins|goal_context|codex_internal_context|hook_prompt|external_[A-Za-z0-9_]+)(?:\s[^>]*)?>/i);
       const end = wrapper ? '</' + wrapper[1] + '>' : value.toLowerCase().startsWith('# agents.md instructions') ? '</instructions>' : null;
       if (!end) break;
       const index = value.toLowerCase().indexOf(end.toLowerCase());
@@ -3117,6 +3167,52 @@
     return JSON.stringify([session.session_id, session.worker_id, session.runtime_id, session.runtime_generation ?? runtime?.generation,
       session.codex_thread_id, session.cwd, resumedThread?.id, resumedThread?.cwd]);
   }
+  function voiceHistoryMessage(item, turnId, textOnly = false) {
+    if (!item?.id || !turnId || item.displayNotice) return;
+    const user = item.type === 'userMessage';
+    if (!user && (item.type !== 'agentMessage' || (item.phase && item.phase !== 'final_answer') || item.delivery === 'async')) return;
+    const value = user && Array.isArray(item.content)
+      ? item.content.filter(part => part?.type === 'text' && typeof part.text === 'string' && (textOnly || part.text !== '[Image]'))
+        .map(part => promptText(part.text)).join('\n')
+      : typeof item.text === 'string' ? item.text : '';
+    const text = clean(user ? promptText(value) : value).trim();
+    if (!text || (user && !textOnly && text === '[Image]')) return;
+    return { id: turnId + '\0' + item.id, turnId, user, text, truncated: item.truncated === true };
+  }
+  function mergeLiveVoiceHistory(saved, limit) {
+    const positions = new Map(saved.map((message, index) => [message.id, index]));
+    const live = [];
+    const updates = new Map();
+    for (const item of [...state.items.values()].reverse()) {
+      if (!item.id || !item._turn) continue;
+      const id = item._turn + '\0' + item.id;
+      const position = positions.get(id);
+      if (item._liveObserved && (item.type === 'userMessage' || typeof item._voiceReply === 'string')) {
+        const latest = voiceHistoryMessage(item.type === 'agentMessage' ? { ...item, text: item._voiceReply } : item, item._turn);
+        updates.set(id, latest);
+        if (position === undefined && latest) live.push({ latest });
+      }
+      if (position !== undefined) live.push({ position });
+    }
+    // Shared IDs anchor both timelines. A newer live copy replaces its saved
+    // version in place, while new items keep their relative chat order.
+    const messages = [];
+    let cursor = 0;
+    const appendThrough = position => {
+      while (cursor <= position && messages.length < limit) {
+        const row = saved[cursor++];
+        const message = updates.has(row.id) ? updates.get(row.id) : row;
+        if (message) messages.push(message);
+      }
+    };
+    for (const row of live) {
+      if (messages.length === limit) break;
+      if (row.latest) messages.push(row.latest);
+      else appendThrough(row.position);
+    }
+    appendThrough(saved.length - 1);
+    return messages;
+  }
   async function readVoiceHistory(sessionId, query, signal) {
     const generation = state.generation;
     const current = () => !signal.aborted && generation === state.generation && state.authenticated &&
@@ -3129,44 +3225,48 @@
     const deadline = performance.now() + 18000;
     const messages = [], seen = new Set(), cursors = new Set();
     const historyMethod = 'gateway/history/messages';
-    let method = historyMethod, cursor;
+    let method = historyMethod, cursor, refreshed = false;
     while (messages.length < limit && performance.now() < deadline) {
       const pageSize = method === historyMethod ? Math.min(20, limit - messages.length) : 20;
       let result;
       try {
         result = await rpc(method, { threadId, limit: pageSize, sortDirection: 'desc', ...(cursor ? { cursor } : {}) }, Math.max(1, deadline - performance.now()));
       } catch (error) {
+        if (!current() || !error.rpcResponse) throw error;
         // Gateway and worker updates may install at different times.
-        if (!current() || method !== historyMethod || cursor || !error.rpcResponse || error.message !== 'This app-server method is not available in the web UI.') throw error;
-        method = 'thread/items/list';
-        continue;
+        if (method === historyMethod && !cursor && error.message === 'This app-server method is not available in the web UI.') {
+          method = 'thread/items/list';
+          continue;
+        }
+        // A new turn can appear between the worker's metadata and item reads.
+        if (!refreshed && error.message === 'Conversation changed while it was loading. Refresh the conversation.') {
+          refreshed = true;
+          cursor = undefined;
+          messages.length = 0;
+          seen.clear();
+          cursors.clear();
+          continue;
+        }
+        throw error;
       }
       if (!current()) throw new Error('The coding session connection changed.');
       for (const { item, turnId } of result.data || []) {
         if (messages.length === limit) break;
-        if (!item?.id || !turnId || item.displayNotice) continue;
-        const id = turnId + '\0' + item.id;
-        if (seen.has(id)) continue;
-        const user = item.type === 'userMessage';
-        if (!user && (item.type !== 'agentMessage' || (item.phase && item.phase !== 'final_answer') || item.delivery === 'async')) continue;
-        // Older workers return mixed items. Only text from conversation
-        // entries can contribute to the search or be returned to the call.
-        const value = user && Array.isArray(item.content)
-          ? item.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
-          : typeof item.text === 'string' ? item.text : '';
-        const text = clean(user ? promptText(value) : value).trim();
-        if (!text || (user && method !== historyMethod && text === '[Image]')) continue;
-        seen.add(id);
-        const lower = text.toLowerCase();
-        const hits = keywords.map(keyword => lower.indexOf(keyword)).filter(index => index !== -1);
-        messages.push({ turnId, user, text, truncated: item.truncated === true, score: hits.length, match: hits.length ? Math.min(...hits) : 0 });
+        const message = voiceHistoryMessage(item, turnId, method === historyMethod);
+        if (!message || seen.has(message.id)) continue;
+        seen.add(message.id);
+        messages.push(message);
       }
       if (typeof result.nextCursor !== 'string' || !result.nextCursor || cursors.has(result.nextCursor)) break;
       cursor = result.nextCursor;
       cursors.add(cursor);
     }
 
-    const candidates = messages.map((message, index) => ({ ...message, index }));
+    const candidates = mergeLiveVoiceHistory(messages, limit).map((message, index) => {
+      const lower = message.text.toLowerCase();
+      const hits = keywords.map(keyword => lower.indexOf(keyword)).filter(position => position !== -1);
+      return { ...message, index, score: hits.length, match: hits.length ? Math.min(...hits) : 0 };
+    });
     const selected = keywords.length
       ? candidates.filter(message => message.score).sort((a, b) => b.score - a.score).slice(0, 6)
       : candidates.slice(0, 6);
@@ -3593,6 +3693,7 @@
     context: () => ({ sessionId: state.selected?.session_id, authGeneration: state.authGeneration,
       authenticated: state.authenticated, connected: state.connected && !state.loading, label: agentLabel() }),
     expire, ensureFresh: () => sessionAuth.ensureFresh(), dispatch: dispatchVoicePrompt, readHistory: readVoiceHistory,
+    selectSession: selectVoiceSession, waitForSession: waitForVoiceSession,
     openSettings, updateControls, notice,
   });
   const mobileAttachments = !!navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||
