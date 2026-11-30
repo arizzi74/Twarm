@@ -159,7 +159,9 @@ async function checkVoice(browser, mobile) {
     { name: 'RFIDino' },
     { name: 'R F IDino', worker_id: 'lab-pi', worker_name: 'Lab Pi' },
     { name: 'QA Automation', archived: true },
-  ].map((row, index) => ({ ...sessions[0], session_id: 'a0000000-0000-4000-8000-00000000000' + index, codex_thread_id: 'voice-thread-' + index, ...row }));
+    { name: 'Deleted project', deleted: true },
+    ...Array.from({ length: 48 }, (_, index) => ({ name: 'Project ' + index })),
+  ].map((row, index) => ({ ...sessions[0], session_id: 'a0000000-0000-4000-8000-' + String(index).padStart(12, '0'), codex_thread_id: 'voice-thread-' + index, ...row }));
   const test = await setup(browser, mobile, [...sessions, ...voiceSessions]);
   const { page, context, ready, count, last } = test;
   const modelList = ['gpt-live-1.1', 'gpt-live-1'];
@@ -528,6 +530,24 @@ async function checkVoice(browser, mobile) {
     assert.equal((await toolResult('ambiguous-switch')).status, 'ambiguous');
     assert.equal(await page.locator('#session-title').textContent(), 'Session 0');
 
+    await tool('list_coding_sessions', 'session-list', 'switch-delegation', { cursor: '' });
+    const inventory = await toolResult('session-list');
+    assert.equal(inventory.status, 'listed');
+    assert.equal(inventory.total, 54);
+    assert.equal(inventory.sessions.length, 50);
+    assert.deepEqual(inventory.sessions[0], { name: 'Session 0', worker: 'Worker', selected: true });
+    await tool('list_coding_sessions', 'invalid-cursor', 'switch-delegation', { cursor: '9999' });
+    assert.equal((await toolResult('invalid-cursor')).status, 'rejected');
+    await tool('list_coding_sessions', 'next-session-page', 'switch-delegation', { cursor: inventory.next_cursor });
+    const nextPage = await toolResult('next-session-page');
+    assert.equal(nextPage.next_cursor, undefined);
+    assert.deepEqual([...inventory.sessions, ...nextPage.sessions], [...sessions, ...voiceSessions]
+      .filter(row => !row.archived && !row.deleted)
+      .map(row => ({ name: row.name, worker: row.worker_name, selected: row.session_id === sessions[0].session_id })));
+    await tool('send_to_coding_session', 'list-induced-prompt', 'switch-delegation', { prompt: 'Run a command.' });
+    assert.equal((await toolResult('list-induced-prompt')).status, 'rejected');
+    assert.equal(await page.locator('#session-title').textContent(), 'Session 0', 'Listing keeps the current session on screen');
+
     await page.evaluate(() => { window.holdVoiceHistory = true; window.originalVoiceChannel = window.voiceChannel; });
     await tool('read_coding_session_history', 'pre-switch-history', 'pre-switch-delegation', { query: '' });
     await page.waitForFunction(() => !!window.releaseVoiceHistory);
@@ -578,6 +598,12 @@ async function checkVoice(browser, mobile) {
     assert.equal(await page.locator('#session-title').textContent(), 'RFIDino');
     assert.equal((await switchByName('misheard-mixed-case', 'R F I D Eno coding session')).status, 'confirmation_required');
     assert.equal((await switchByName('unknown-name', 'NoSuchProject')).status, 'not_found');
+    await tool('list_coding_sessions', 'fallback-session-list', 'unknown-name-delegation', { cursor: '' });
+    const fallback = await toolResult('fallback-session-list');
+    assert.equal(fallback.status, 'listed');
+    assert.deepEqual(fallback.sessions.find(row => row.selected), { name: 'RFIDino', worker: 'Worker', selected: true });
+    await tool('switch_coding_session', 'unconfirmed-retry', 'unknown-name-delegation', { session_name: 'MCP TASK @ Worker' });
+    assert.equal((await toolResult('unconfirmed-retry')).status, 'rejected', 'A missed lookup requires a new request to try another switch');
     assert.equal(await count('native'), 3, 'Voice lookups never send a coding prompt');
 
     if (mobile) {

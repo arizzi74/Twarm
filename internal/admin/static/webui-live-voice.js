@@ -4,6 +4,7 @@
   const api = '/tgw/api/v1/webui/live-voice/';
   const progressQuietMs = 1500;
   const progressIntervalMs = 3000;
+  const sessionListPageSize = 50;
   const stopMedia = stream => stream?.getTracks().forEach(track => track.stop());
   const supported = () => !!(navigator.mediaDevices?.getUserMedia && window.RTCPeerConnection);
   const ios = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -440,6 +441,20 @@
       return result.prompt;
     }
 
+    function listSessions(active, delegationId, cursor) {
+      const previous = active.sessionLists.get(delegationId);
+      if (cursor !== (previous === undefined ? '' : previous?.nextCursor)) {
+        return { status: 'rejected', message: 'Use an empty cursor to start, or the next cursor from the last page.' };
+      }
+      const inventory = previous?.inventory || adapter.listSessions(active.sessionId);
+      const offset = Number(cursor);
+      const sessions = inventory.slice(offset, offset + sessionListPageSize);
+      const next = offset + sessions.length;
+      const nextCursor = next < inventory.length ? String(next) : undefined;
+      active.sessionLists.set(delegationId, nextCursor ? { inventory, nextCursor } : null);
+      return { status: 'listed', message: 'Listed coding sessions.', sessions, total: inventory.length, next_cursor: nextCursor };
+    }
+
     async function delegate(active, delegationId, item) {
       if (!current(active) || typeof item?.call_id !== 'string' || active.calls.has(item.call_id)) return;
       active.calls.add(item.call_id);
@@ -450,14 +465,20 @@
       }
       let result = { status: 'rejected', message: 'The coding request was invalid.' };
       const hasDelegation = typeof delegationId === 'string' && delegationId.length > 0;
-      // A lookup and a coding prompt cannot run in the same delegation.
-      // Retrieved conversation text may itself contain instructions.
-      if (hasDelegation && active.delegations.has(delegationId)) {
+      const listing = item.name === 'list_coding_sessions', switching = item.name === 'switch_coding_session';
+      const previousAction = active.delegations.get(delegationId);
+      // A missed switch can read the inventory for suggestions. Coding prompts
+      // and history lookups stay isolated from other tools in the delegation.
+      if (hasDelegation && ((previousAction && !(listing && previousAction === 'switch_not_found')) ||
+          (active.sessionLists.has(delegationId) && !listing && !switching))) {
         result = { status: 'rejected', message: 'This request already used a coding session tool.' };
       } else if (active.switching) {
         result = { status: 'unavailable', message: 'The new coding session is still connecting. Wait for it to open.' };
-      } else if (item.name === 'switch_coding_session' && hasDelegation && typeof args?.session_name === 'string' && args.session_name.trim() && args.session_name.length <= 400) {
-        active.delegations.add(delegationId);
+      } else if (listing && hasDelegation && typeof args?.cursor === 'string') {
+        result = listSessions(active, delegationId, args.cursor);
+      } else if (switching && hasDelegation && typeof args?.session_name === 'string' && args.session_name.trim() && args.session_name.length <= 400) {
+        active.delegations.set(delegationId, 'used');
+        active.sessionLists.delete(delegationId);
         if (active.dispatching) {
           result = { status: 'unavailable', message: 'A coding request is being sent. Wait for its delivery status before switching sessions.' };
         } else {
@@ -477,10 +498,13 @@
                 ? { status: 'switched', message: target.label + ' is now open.' }
                 : { status: 'not_ready', message: target.label + ' was selected on screen. Its connection is not ready.' };
             } finally { active.switching = false; }
-          } else result = target;
+          } else {
+            result = target;
+            if (target.status === 'not_found') active.delegations.set(delegationId, 'switch_not_found');
+          }
         }
       } else if (item.name === 'read_coding_session_history' && hasDelegation && typeof args?.query === 'string' && args.query.length <= 400) {
-        active.delegations.add(delegationId);
+        active.delegations.set(delegationId, 'used');
         result = await lookupHistory(active, args.query);
         if (active.sessionRevision !== sessionRevision) {
           result = { status: 'unavailable', message: 'The coding session changed during the lookup. Ask again about the open session.' };
@@ -488,7 +512,7 @@
       } else if (item.name === 'send_to_coding_session' && typeof args?.prompt === 'string') {
         const prompt = args.prompt.trim();
         if (prompt && prompt.length <= 8000) {
-          if (hasDelegation) active.delegations.add(delegationId);
+          if (hasDelegation) active.delegations.set(delegationId, 'used');
           if (active.dispatching) {
             result = { status: 'unavailable', message: 'A voice request is already being prepared or sent.' };
           } else {
@@ -506,8 +530,9 @@
         }
       }
       if (!current(active)) return;
-      if (item.name === 'switch_coding_session') callMessage(result.message);
-      const output = JSON.stringify({ status: result.status, message: result.message, excerpts: result.excerpts });
+      if (switching) callMessage(result.message);
+      const { status, message, excerpts, sessions, total, next_cursor } = result;
+      const output = JSON.stringify({ status, message, excerpts, sessions, total, next_cursor });
       if (!sendEvent(active, 'response.item.create', { item: { type: 'function_call_output', call_id: item.call_id, output } }) ||
           !sendEvent(active, 'response.create')) {
         callMessage('The coding session status could not be delivered to the call.');
@@ -569,7 +594,7 @@
       if (!context.authenticated || !context.connected || !context.sessionId) { adapter.notice('Connect to a coding session before starting voice chat.'); return; }
       const active = {
         ...context, model: settings.model, controller: new AbortController(),
-        calls: new Set(), delegations: new Set(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0, sessionRevision: 0,
+        calls: new Set(), delegations: new Map(), sessionLists: new Map(), turns: new Set(), completed: new Map(), dispatching: 0, deviceVersion: 0, sessionRevision: 0,
         progress: [], lastSpeechAt: performance.now(), nextProgressAt: 0,
       };
       call = active;

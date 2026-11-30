@@ -2162,6 +2162,16 @@
     notice();
     connect(state.generation);
   }
+  function availableVoiceSessions() {
+    return state.sessions.filter(session => !session.archived && !session.deleted);
+  }
+  function listVoiceSessions(sessionId) {
+    return availableVoiceSessions().map(session => ({
+      name: clean(title(session)),
+      worker: clean(session.worker_name || ''),
+      selected: session.session_id === sessionId,
+    }));
+  }
   function voiceNameDistance(spoken, candidate) {
     const letters = Array.from(spoken);
     const row = letters.map((_, index) => index + 1);
@@ -2185,8 +2195,8 @@
     const compact = value => value.replaceAll(' ', '');
     const [name, qualifier] = spokenName.split(/\s+@\s*/, 2).map(normalize);
     const bareName = name.replace(/ (?:coding session|session|coding)(?: in twarm)?$/, '');
-    const candidates = state.sessions.filter(session => !session.archived && !session.deleted &&
-      (!qualifier || compact(normalize(session.worker_name || '')) === compact(qualifier)))
+    const candidates = availableVoiceSessions()
+      .filter(session => !qualifier || compact(normalize(session.worker_name || '')) === compact(qualifier))
       .map(session => ({ session, name: normalize(title(session)) }));
     const choices = rows => rows.slice(0, 4).map(({ session }) =>
       clean(title(session)) + (session.worker_name ? ' @ ' + clean(session.worker_name) : '')).join(', ');
@@ -3732,7 +3742,7 @@
     context: () => ({ sessionId: state.selected?.session_id, turnId: state.turn, authGeneration: state.authGeneration,
       authenticated: state.authenticated, connected: state.connected && !state.loading, label: agentLabel() }),
     expire, ensureFresh: () => sessionAuth.ensureFresh(), dispatch: dispatchVoicePrompt, readHistory: readVoiceHistory,
-    selectSession: selectVoiceSession, waitForSession: waitForVoiceSession,
+    listSessions: listVoiceSessions, selectSession: selectVoiceSession, waitForSession: waitForVoiceSession,
     openSettings, updateControls, notice,
   });
   const mobileAttachments = !!navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||

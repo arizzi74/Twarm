@@ -56,10 +56,10 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 			if backend := payload.Session.Delegation.Responses; backend.Model != wantDelegation || backend.Reasoning.Effort != "medium" {
 				t.Fatalf("unexpected delegation model or effort: %q / %q", backend.Model, backend.Reasoning.Effort)
 			}
-			if callRequests == 1 && (len(tools) != 2 || tools[0].Name != liveTool || tools[1].Name != liveSwitchTool) {
+			if callRequests == 1 && (len(tools) != 3 || tools[0].Name != liveTool || tools[1].Name != liveSwitchTool || tools[2].Name != liveListTool) {
 				t.Fatal("the default call did not expose the expected coding tools")
 			}
-			if callRequests == 2 && (len(tools) != 3 || tools[2].Name != "read_coding_session_history") {
+			if callRequests == 2 && (len(tools) != 4 || tools[3].Name != "read_coding_session_history") {
 				t.Fatal("the opted-in call did not expose history lookup")
 			}
 			status = http.StatusCreated
