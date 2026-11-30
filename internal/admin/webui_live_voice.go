@@ -141,11 +141,15 @@ func (s *Server) liveVoiceCodingPrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt, err := s.liveVoice.MatchCodingLanguage(r.Context(), input.LiveLanguageRequest, safetyID)
-	if err != nil {
+	if err != nil && !errors.Is(err, audio.ErrLiveLanguageUnclear) {
 		liveVoiceError(w, err)
 		return
 	}
 	if _, ok := s.requireAuth(w, r, false); !ok {
+		return
+	}
+	if errors.Is(err, audio.ErrLiveLanguageUnclear) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "language_confirmation_required"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"prompt": prompt})
@@ -177,7 +181,7 @@ func (s *Server) requireLiveVoice(w http.ResponseWriter) bool {
 func liveVoiceError(w http.ResponseWriter, err error) {
 	status := http.StatusBadGateway
 	switch {
-	case errors.Is(err, audio.ErrLiveDisabled), errors.Is(err, audio.ErrLiveChanged), errors.Is(err, audio.ErrLiveLanguageDisabled):
+	case errors.Is(err, audio.ErrLiveDisabled), errors.Is(err, audio.ErrLiveChanged):
 		status = http.StatusConflict
 	case errors.Is(err, audio.ErrLiveKey), errors.Is(err, audio.ErrLiveModel), errors.Is(err, audio.ErrLiveDelegationModel), errors.Is(err, audio.ErrLiveLanguageInput):
 		status = http.StatusBadRequest

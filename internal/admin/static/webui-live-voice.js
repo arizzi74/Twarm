@@ -56,7 +56,6 @@
     const delegationModel = $('live-voice-delegation-model');
     const models = $('live-voice-models'), save = $('live-voice-save');
     const historyEnabled = $('live-voice-history-enabled');
-    const matchSessionLanguage = $('live-voice-match-language');
     const input = $('live-voice-input'), output = $('live-voice-output');
     let settings = null, settingsRead = null, busy = false, call = null;
 
@@ -88,7 +87,6 @@
     function showSettings() {
       enable.checked = !!settings?.enabled;
       historyEnabled.checked = !!settings?.history_enabled;
-      matchSessionLanguage.checked = !!settings?.match_session_language;
       chooseModels(model, settings?.models || [], settings?.model);
       chooseModels(delegationModel, settings?.delegation_models || [], settings?.delegation_model);
       key.placeholder = settings?.key_saved ? 'Leave blank to keep the saved key' : 'sk-…';
@@ -153,7 +151,7 @@
       if (busy || !settings) return;
       busy = true;
       const data = {
-        enabled: enable.checked, history_enabled: historyEnabled.checked, match_session_language: matchSessionLanguage.checked,
+        enabled: enable.checked, history_enabled: historyEnabled.checked,
         model: model.value, delegation_model: delegationModel.value, api_key: enable.checked ? key.value : '',
       };
       settingsControls();
@@ -419,26 +417,45 @@
       }
     }
 
-    async function prepareCodingPrompt(active, prompt) {
+    async function prepareCodingPrompt(active, prompt, confirmedLanguage) {
       const signal = active.controller.signal;
       const access = await request('settings', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
       if (!current(active) || !access?.enabled) throw new Error('Live voice is unavailable.');
-      if (!access.match_session_language) return prompt;
-
       callMessage('Matching the coding session’s language…');
       const excerpts = await adapter.readHistory(active.sessionId, '', signal);
       if (!current(active)) throw new Error('The coding session connection changed.');
       const samples = excerpts.map(({ role, text }) => ({ role, text: Array.from(text).slice(0, 400).join('') }))
         .filter(sample => /\p{L}/u.test(sample.text));
-      if (!samples.length) return prompt;
+      if (!samples.length && !confirmedLanguage) return { status: 'language_confirmation_required' };
       const result = await request('coding-prompt', {
-        data: { session_id: active.sessionId, prompt, samples },
+        data: { session_id: active.sessionId, prompt, samples, confirmed_language: confirmedLanguage },
         signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
       });
+      if (result?.status === 'language_confirmation_required') return result;
       if (typeof result?.prompt !== 'string' || !result.prompt.trim()) {
         throw new Error('Could not prepare the request in the coding session’s language.');
       }
-      return result.prompt;
+      return result;
+    }
+
+    async function sendCodingPrompt(active, prompt, confirmedLanguage) {
+      if (active.dispatching) return { status: 'unavailable', message: 'A voice request is already being prepared or sent.' };
+      active.pendingLanguage = null;
+      active.dispatching++;
+      try {
+        const prepared = await prepareCodingPrompt(active, prompt, confirmedLanguage);
+        if (!current(active)) return { status: 'unavailable', message: 'The coding session changed.' };
+        if (prepared.status === 'language_confirmation_required') {
+          active.pendingLanguage = prompt;
+          return { status: prepared.status, message: 'Choose a language for the pending coding request before sending.' };
+        }
+        callMessage('Sending request to ' + active.label + '…');
+        return await adapter.dispatch(active.sessionId, prepared.prompt, active.controller.signal);
+      } catch (error) {
+        return { status: 'failed', message: error.message };
+      } finally {
+        active.dispatching--;
+      }
     }
 
     function listSessions(active, delegationId, cursor) {
@@ -490,6 +507,7 @@
             active.turns.clear();
             active.completed.clear();
             active.progress.length = 0;
+            active.pendingLanguage = null;
             active.switching = true;
             callMessage('Opening ' + target.label + '…');
             try {
@@ -513,24 +531,17 @@
         const prompt = args.prompt.trim();
         if (prompt && prompt.length <= 8000) {
           if (hasDelegation) active.delegations.set(delegationId, 'used');
-          if (active.dispatching) {
-            result = { status: 'unavailable', message: 'A voice request is already being prepared or sent.' };
-          } else {
-            active.dispatching++;
-            try {
-              const prepared = await prepareCodingPrompt(active, prompt);
-              if (!current(active)) return;
-              callMessage('Sending request to ' + active.label + '…');
-              result = await adapter.dispatch(active.sessionId, prepared, active.controller.signal);
-            } catch (error) {
-              result = { status: 'failed', message: error.message };
-            } finally { active.dispatching--; }
-          }
-          if (current(active)) callMessage(result.message);
+          result = await sendCodingPrompt(active, prompt);
         }
+      } else if (item.name === 'confirm_coding_prompt_language' && hasDelegation &&
+          typeof args?.language === 'string' && /^(?!und$|mul$|zxx$)[a-z]{2,3}$/.test(args.language)) {
+        active.delegations.set(delegationId, 'used');
+        result = active.pendingLanguage
+          ? await sendCodingPrompt(active, active.pendingLanguage, args.language)
+          : { status: 'unavailable', message: 'There is no coding request waiting for a language.' };
       }
       if (!current(active)) return;
-      if (switching) callMessage(result.message);
+      if (switching || item.name === 'send_to_coding_session' || item.name === 'confirm_coding_prompt_language') callMessage(result.message);
       const { status, message, excerpts, sessions, total, next_cursor } = result;
       const output = JSON.stringify({ status, message, excerpts, sessions, total, next_cursor });
       if (!sendEvent(active, 'response.item.create', { item: { type: 'function_call_output', call_id: item.call_id, output } }) ||

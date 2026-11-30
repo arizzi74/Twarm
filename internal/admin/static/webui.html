@@ -154,8 +154,7 @@
           <p class="small muted">Call audio and spoken progress updates go to OpenAI and use your project’s API billing. Session lookups share session and worker names.</p>
           <label class="live-voice-enable"><input id="live-voice-history-enabled" type="checkbox" aria-describedby="live-voice-history-help"> Allow Live voice to read coding history</label>
           <p id="live-voice-history-help" class="small muted">When you ask about the open session, Twarm can share excerpts from recent messages with OpenAI.</p>
-          <label class="live-voice-enable"><input id="live-voice-match-language" type="checkbox" aria-describedby="live-voice-match-language-help"> Use the coding session’s language when posting from Live voice</label>
-          <p id="live-voice-match-language-help" class="small muted">Twarm sends short excerpts from recent chat messages to OpenAI to match the language of coding requests. You can still speak any language during the call.</p>
+          <p class="small muted">Twarm shares short recent chat excerpts with OpenAI to match the session’s language before sending a coding request. Live voice asks which language to use when the excerpts are inconclusive.</p>
         </fieldset>
         <button id="live-voice-save" type="submit" class="quiet" disabled>Save audio settings</button>
         <p id="live-voice-settings-message" class="small muted" role="status"></p>

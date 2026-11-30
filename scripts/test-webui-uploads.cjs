@@ -166,10 +166,10 @@ async function checkVoice(browser, mobile) {
   const { page, context, ready, count, last } = test;
   const modelList = ['gpt-live-1.1', 'gpt-live-1'];
   const delegationList = ['gpt-6-luna', 'gpt-5.4-mini'];
-  const configuration = { enabled: false, history_enabled: false, match_session_language: false, key_saved: false,
+  const configuration = { enabled: false, history_enabled: false, key_saved: false,
     model: modelList[0], models: modelList, delegation_model: delegationList[0], delegation_models: [...delegationList, 'gpt-6-sol'] };
   const translations = [];
-  let calls = 0, translationFailure = false;
+  let calls = 0, translationFailure = false, italian = false, unclearLanguage = false;
   try {
     await page.route('**/webui/live-voice/**', async route => {
       const request = route.request();
@@ -180,16 +180,19 @@ async function checkVoice(browser, mobile) {
         if (request.method() === 'POST') {
           const data = request.postDataJSON();
           assert.equal(data.api_key, 'fixture');
+          assert.equal(data.match_session_language, undefined);
           Object.assign(configuration, { enabled: data.enabled, history_enabled: data.history_enabled,
-            match_session_language: data.match_session_language, key_saved: true, model: data.model,
+            key_saved: true, model: data.model,
             delegation_model: data.delegation_model, delegation_models: delegationList });
         }
         value = configuration;
       } else if (action === 'models') value = { models: modelList, delegation_models: delegationList };
       else if (action === 'coding-prompt') {
-        translations.push(request.postDataJSON());
+        const data = request.postDataJSON();
+        translations.push(data);
         if (translationFailure) return route.fulfill({ status: 502, json: { message: 'Translation unavailable.' } });
-        value = { prompt: 'Conta i file del progetto.' };
+        value = unclearLanguage && !data.confirmed_language ? { status: 'language_confirmation_required' }
+          : { prompt: italian || data.confirmed_language === 'it' ? 'Conta i file del progetto.' : data.prompt };
       }
       else {
         assert.equal(action, 'calls');
@@ -281,8 +284,6 @@ async function checkVoice(browser, mobile) {
     await page.locator('#live-voice-enabled').check();
     assert.equal(await page.locator('#live-voice-history-enabled').isChecked(), false);
     await page.locator('#live-voice-history-enabled').check();
-    assert.equal(await page.locator('#live-voice-match-language').isChecked(), false);
-    await page.locator('#live-voice-match-language').check();
     const delegation = page.getByLabel('Delegation model');
     assert.equal(await delegation.inputValue(), 'gpt-6-luna');
     await page.locator('#live-voice-key').fill('fixture');
@@ -294,7 +295,6 @@ async function checkVoice(browser, mobile) {
     await page.locator('#live-voice-save').click();
     await page.waitForFunction(() => document.querySelector('#live-voice-settings-message').textContent === 'Audio settings saved.');
     assert.equal(await page.locator('#live-voice-key').inputValue(), '');
-    assert.equal(configuration.match_session_language, true);
     assert.equal(configuration.delegation_model, delegationList[1]);
     assert.equal(await delegation.inputValue(), delegationList[1]);
     await page.locator('#close-settings').click();
@@ -440,7 +440,6 @@ async function checkVoice(browser, mobile) {
     await test.active('');
     await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Send'));
 
-    configuration.match_session_language = false;
     await page.evaluate(() => {
       const event = { type: 'response.event', event: { type: 'response.output_item.done', item: {
         type: 'function_call', name: 'send_to_coding_session', call_id: 'explicit', arguments: JSON.stringify({ prompt: 'Count project files.' }),
@@ -452,7 +451,8 @@ async function checkVoice(browser, mobile) {
     assert.equal((await toolResult('explicit')).status, 'sent');
     assert.equal(await count('native'), 1, 'A duplicate delegation is dispatched once');
     assert.deepEqual((await last('native')).params.input, [{ type: 'text', text: 'Count project files.' }]);
-    assert.equal(translations.length, 0);
+    assert.equal(translations.length, 1, 'Every handoff checks the coding session language');
+    assert.equal(translations[0].session_id, sessions[0].session_id);
     assert.equal(await page.locator('#prompt').inputValue(), 'Unsent typed draft');
     await page.evaluate(() => window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({
       method: 'turn/completed', params: { threadId: 'thread-0', turn: { id: 'voice-turn', status: 'completed', items: [
@@ -461,7 +461,7 @@ async function checkVoice(browser, mobile) {
     }));
     await page.waitForFunction(() => window.voiceEvents.some(value => value.type === 'session.commentary.append' && value.content.includes('Three files.')));
 
-    configuration.match_session_language = true;
+    italian = true;
     configuration.history_enabled = false;
     await page.evaluate(() => {
       window.voiceHistoryPages = { '': { data: [
@@ -479,7 +479,7 @@ async function checkVoice(browser, mobile) {
     await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Steer'));
     await tool('send_to_coding_session', 'translated', 'translation-delegation', codingRequest);
     assert.equal((await toolResult('translated')).status, 'sent');
-    assert.deepEqual(translations, Array(2).fill({
+    assert.deepEqual(translations.slice(-2), Array(2).fill({
       session_id: sessions[0].session_id, prompt: 'Count project files.', samples: [
         { role: 'user', text: 'Controlla la configurazione.' },
         { role: 'assistant', text: 'Ho terminato le modifiche.' },
@@ -491,7 +491,7 @@ async function checkVoice(browser, mobile) {
     assert.equal(translated.params.expectedTurnId, 'active-turn');
     assert.deepEqual(translated.params.input, [{ type: 'text', text: 'Conta i file del progetto.' }]);
     assert.equal(await count('native'), 2);
-    assert.equal(calls, 1, 'Changing the language flag does not restart the call');
+    assert.equal(calls, 1, 'Language matching works with optional history lookup off');
     configuration.history_enabled = true;
 
     await page.evaluate(() => {
@@ -572,7 +572,7 @@ async function checkVoice(browser, mobile) {
     assert.deepEqual((await toolResult('switched-history')).excerpts, [{ role: 'assistant', text: 'The destination session is ready.' }]);
     assert.equal((await last(historyMethod)).params.threadId, sessions[1].codex_thread_id);
     assert.equal(await count('native'), 2, 'The session switch does not send a coding prompt');
-    configuration.match_session_language = false;
+    italian = false;
     await tool('send_to_coding_session', 'switched-prompt', 'switched-prompt-delegation', { prompt: 'Run the project checks here.' });
     assert.equal((await toolResult('switched-prompt')).status, 'sent');
     assert.equal((await last('native')).params.threadId, sessions[1].codex_thread_id);
@@ -605,6 +605,39 @@ async function checkVoice(browser, mobile) {
     await tool('switch_coding_session', 'unconfirmed-retry', 'unknown-name-delegation', { session_name: 'MCP TASK @ Worker' });
     assert.equal((await toolResult('unconfirmed-retry')).status, 'rejected', 'A missed lookup requires a new request to try another switch');
     assert.equal(await count('native'), 3, 'Voice lookups never send a coding prompt');
+
+    await page.evaluate(() => { window.voiceHistoryPages = { '': { data: [] } }; });
+    const pending = { prompt: 'Count project files.' };
+    const checksBeforeEmpty = translations.length;
+    await tool('send_to_coding_session', 'empty-language', 'empty-language-delegation', pending);
+    assert.equal((await toolResult('empty-language')).status, 'language_confirmation_required');
+    assert.equal(await count('native'), 3, 'An empty conversation requires a language before sending');
+    assert.equal(translations.length, checksBeforeEmpty, 'Empty history alone needs no translation request');
+    await tool('confirm_coding_prompt_language', 'guess-language', 'empty-language-delegation', { language: 'it' });
+    assert.equal((await toolResult('guess-language')).status, 'rejected', 'Confirmation requires a new delegation');
+    await tool('confirm_coding_prompt_language', 'confirmed-language', 'explicit-language-delegation', { language: 'it' });
+    assert.equal((await toolResult('confirmed-language')).status, 'sent');
+    assert.equal(await count('native'), 4);
+    assert.deepEqual((await last('native')).params.input, [{ type: 'text', text: 'Conta i file del progetto.' }]);
+    assert.deepEqual(translations.at(-1), {
+      session_id: voiceSessions[2].session_id, prompt: pending.prompt, samples: [], confirmed_language: 'it',
+    });
+    await tool('confirm_coding_prompt_language', 'repeat-language', 'repeat-language-delegation', { language: 'it' });
+    assert.equal((await toolResult('repeat-language')).status, 'unavailable');
+    assert.equal(await count('native'), 4, 'A confirmed request is sent only once');
+
+    unclearLanguage = true;
+    await page.evaluate(() => { window.voiceHistoryPages = { '': { data: [
+      { turnId: 'mixed-turn', item: { type: 'agentMessage', id: 'mixed-reply', text: 'Check the build.' } },
+      { turnId: 'mixed-turn', item: { type: 'userMessage', id: 'mixed-user', text: 'Controlla il progetto.' } },
+    ] } }; });
+    await tool('send_to_coding_session', 'mixed-language', 'mixed-language-delegation', pending);
+    assert.equal((await toolResult('mixed-language')).status, 'language_confirmation_required');
+    assert.equal(await count('native'), 4, 'Ambiguous language leaves the coding request pending');
+    assert.equal((await switchByName('switch-with-pending-language', 'MCP TASK')).status, 'switched');
+    await tool('confirm_coding_prompt_language', 'stale-language', 'stale-language-delegation', { language: 'it' });
+    assert.equal((await toolResult('stale-language')).status, 'unavailable');
+    assert.equal(await count('native'), 4, 'Changing sessions discards the pending request');
 
     if (mobile) {
       await page.evaluate(() => {

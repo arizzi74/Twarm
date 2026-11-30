@@ -56,10 +56,10 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 			if backend := payload.Session.Delegation.Responses; backend.Model != wantDelegation || backend.Reasoning.Effort != "medium" {
 				t.Fatalf("unexpected delegation model or effort: %q / %q", backend.Model, backend.Reasoning.Effort)
 			}
-			if callRequests == 1 && (len(tools) != 3 || tools[0].Name != liveTool || tools[1].Name != liveSwitchTool || tools[2].Name != liveListTool) {
+			if callRequests == 1 && (len(tools) != 4 || tools[0].Name != liveTool || tools[1].Name != liveConfirmLanguageTool || tools[2].Name != liveSwitchTool || tools[3].Name != liveListTool) {
 				t.Fatal("the default call did not expose the expected coding tools")
 			}
-			if callRequests == 2 && (len(tools) != 4 || tools[3].Name != "read_coding_session_history") {
+			if callRequests == 2 && (len(tools) != 5 || tools[4].Name != "read_coding_session_history") {
 				t.Fatal("the opted-in call did not expose history lookup")
 			}
 			status = http.StatusCreated
@@ -73,7 +73,7 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatalf("a disabled call should be rejected, got %v", err)
 	}
 	got, err := voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, Model: models[0], APIKey: key})
-	if err != nil || !got.KeySaved || got.HistoryEnabled || got.MatchSessionLanguage || !reflect.DeepEqual(got.Models, models) ||
+	if err != nil || !got.KeySaved || got.HistoryEnabled || !got.MatchSessionLanguage || !reflect.DeepEqual(got.Models, models) ||
 		got.DelegationModel != delegationModels[0] || !reflect.DeepEqual(got.DelegationModels, delegationModels) {
 		t.Fatalf("invalid model settings: %+v, %v", got, err)
 	}
@@ -101,7 +101,8 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 		t.Fatalf("delegation model unavailable to the project was accepted: %v", err)
 	}
 	wantDelegation = delegationModels[1]
-	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, HistoryEnabled: &optIn, MatchSessionLanguage: &optIn, DelegationModel: wantDelegation})
+	legacyOptOut := false
+	got, err = voice.Update(t.Context(), LiveSettingsUpdate{Enabled: true, HistoryEnabled: &optIn, MatchSessionLanguage: &legacyOptOut, DelegationModel: wantDelegation})
 	if err != nil || !got.HistoryEnabled || !got.MatchSessionLanguage || got.DelegationModel != wantDelegation {
 		t.Fatalf("voice opt-ins were not saved: %+v, %v", got, err)
 	}
@@ -145,16 +146,16 @@ func TestLiveVoiceMatchesCodingLanguage(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "sk-twarm-language-fixture"
-	voice.config.Enabled, voice.config.APIKey = true, key
+	voice.config.APIKey = key
 	input := LiveLanguageRequest{
 		Prompt:  "Check `worker.go` and run `go test`.",
 		Samples: []LiveLanguageSample{{Role: "user", Text: "Puoi controllare questo progetto?"}},
 	}
-	if _, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != ErrLiveLanguageDisabled {
-		t.Fatalf("matching with the flag off: %v", err)
+	if _, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != ErrLiveDisabled {
+		t.Fatalf("matching while Live voice is disabled: %v", err)
 	}
-	voice.config.MatchSessionLanguage = true
-	if got, err := voice.MatchCodingLanguage(t.Context(), LiveLanguageRequest{Prompt: input.Prompt}, "owner"); err != nil || got != input.Prompt {
+	voice.config.Enabled = true
+	if got, err := voice.MatchCodingLanguage(t.Context(), LiveLanguageRequest{Prompt: input.Prompt}, "owner"); err != ErrLiveLanguageUnclear || got != "" {
 		t.Fatalf("empty history returned %q, %v", got, err)
 	}
 	invalid := LiveLanguageRequest{Prompt: input.Prompt, Samples: []LiveLanguageSample{{Role: "tool", Text: "tool output"}}}
@@ -192,23 +193,49 @@ func TestLiveVoiceMatchesCodingLanguage(t *testing.T) {
 	})
 
 	translated := "Controlla `worker.go` ed esegui `go test`."
-	modelText = `{"session_language":"it","source_language":"en","translated_prompt":"` + translated + `"}`
+	modelText = `{"sample_languages":["it"],"source_language":"en","translated_prompt":"` + translated + `"}`
 	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != nil || got != translated {
 		t.Fatalf("translation returned %q, %v", got, err)
 	}
-	modelText = `{"session_language":"en","source_language":"en","translated_prompt":""}`
+	modelText = `{"sample_languages":["en"],"source_language":"en","translated_prompt":""}`
 	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != nil || got != input.Prompt {
-		t.Fatalf("language fallback returned %q, %v", got, err)
+		t.Fatalf("same-language request returned %q, %v", got, err)
 	}
+	modelText = `{"sample_languages":[""],"source_language":"en","translated_prompt":""}`
+	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != ErrLiveLanguageUnclear || got != "" {
+		t.Fatalf("unclear session language returned %q, %v", got, err)
+	}
+	input.Samples = append(input.Samples, LiveLanguageSample{Role: "user", Text: "Please look at the project files."})
+	modelText = `{"sample_languages":["it","en"],"source_language":"en","translated_prompt":"` + translated + `"}`
+	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != ErrLiveLanguageUnclear || got != "" {
+		t.Fatalf("conflicting samples returned %q, %v", got, err)
+	}
+	modelText = `{"sample_languages":["it",""],"source_language":"en","translated_prompt":"` + translated + `"}`
+	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != ErrLiveLanguageUnclear || got != "" {
+		t.Fatalf("unclassified user text returned %q, %v", got, err)
+	}
+	input.Samples = input.Samples[:1]
 	for _, tc := range []struct{ status, outputType, text string }{
 		{"incomplete", "output_text", modelText},
 		{"completed", "refusal", ""},
 		{"completed", "output_text", `{}`},
-		{"completed", "output_text", `{"session_language":"it","source_language":"en","translated_prompt":""}`},
+		{"completed", "output_text", `{"sample_languages":["it"],"source_language":"en","translated_prompt":""}`},
+		{"completed", "output_text", `{"sample_languages":["unknown"],"source_language":"en","translated_prompt":""}`},
+		{"completed", "output_text", `{"sample_languages":[],"source_language":"en","translated_prompt":""}`},
 	} {
 		status, outputType, modelText = tc.status, tc.outputType, tc.text
 		if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != errLiveLanguageOutput || got != "" {
 			t.Fatalf("invalid provider output returned %q, %v", got, err)
 		}
+	}
+	input.Samples = nil
+	input.ConfirmedLanguage = "it"
+	modelText = `{"sample_languages":[],"source_language":"en","translated_prompt":"` + translated + `"}`
+	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != nil || got != translated {
+		t.Fatalf("confirmed language returned %q, %v", got, err)
+	}
+	input.ConfirmedLanguage = "und"
+	if got, err := voice.MatchCodingLanguage(t.Context(), input, "owner"); err != ErrLiveLanguageInput || got != "" {
+		t.Fatalf("invalid confirmed language returned %q, %v", got, err)
 	}
 }
