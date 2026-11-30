@@ -39,6 +39,7 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 	turn := &savedTurn{ID: uuid.NewString(), Status: "inProgress", Items: []map[string]any{}}
 	thread := &savedThread{ID: uuid.NewString(), CWD: root, Turns: []*savedTurn{turn}}
 	s := &server{cfg: Config{StateDirectory: root}, threads: map[string]*savedThread{thread.ID: thread}, runners: map[string]*process{}, pending: map[string]*permission{}, peers: map[*peer]bool{}, ctx: context.Background()}
+	t.Cleanup(s.wg.Wait)
 	input := &lifecycleInput{writes: make(chan []byte, 8)}
 	p := &process{server: s, threadID: thread.ID, in: input, out: io.NopCloser(strings.NewReader("")), ready: make(chan struct{}), done: make(chan struct{}), controls: map[string]chan controlReply{}, tools: map[string]map[string]any{}}
 	close(p.ready)

@@ -388,7 +388,7 @@ func reconstructNativeTurn(data []byte, thread *savedThread, turn *savedTurn, ne
 				tool["output"] = notification.Summary + "\n\n" + notification.Result
 			}
 			delete(background, notification.ToolUseID)
-			item := map[string]any{"id": "native-notification-" + row.UUID, "type": "agentMessage", "phase": "commentary", "text": notification.Summary, "recordedAtMs": at.UnixMilli()}
+			item := map[string]any{"id": "native-notification-" + row.UUID, "type": "agentMessage", "phase": "commentary", "text": notification.Summary, "recordedAtMs": at.UnixMilli(), "service": true}
 			items = append(items, item)
 			final = nil
 			continue

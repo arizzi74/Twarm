@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,13 +38,20 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 				Session   struct {
 					Model            string
 					Store            *bool
+					Instructions     string
 					SafetyIdentifier string `json:"safety_identifier"`
 					Delegation       struct {
 						Responses struct {
-							Model     string
-							Reasoning struct{ Effort string }
-							Tools     []struct{ Name string }
+							Model        string
+							Instructions string
+							Reasoning    struct{ Effort string }
+							Tools        []struct{ Name string }
 						}
+					}
+					Client struct {
+						DataChannel struct {
+							Events []string `json:"allowed_client_events"`
+						} `json:"data_channel"`
 					}
 				}
 			}
@@ -55,6 +63,11 @@ func TestLiveVoiceStoresOnlyPrivateConfigAndExchangesWebRTC(t *testing.T) {
 			tools := payload.Session.Delegation.Responses.Tools
 			if backend := payload.Session.Delegation.Responses; backend.Model != wantDelegation || backend.Reasoning.Effort != "medium" {
 				t.Fatalf("unexpected delegation model or effort: %q / %q", backend.Model, backend.Reasoning.Effort)
+			}
+			if !strings.Contains(payload.Session.Instructions, "as a steer to the running turn") ||
+				!strings.Contains(payload.Session.Delegation.Responses.Instructions, "turn/steer") ||
+				!slices.Contains(payload.Session.Client.DataChannel.Events, "session.thinking.append") {
+				t.Fatal("the call must steer active turns and receive new coding messages")
 			}
 			if callRequests == 1 && (len(tools) != 4 || tools[0].Name != liveTool || tools[1].Name != liveConfirmLanguageTool || tools[2].Name != liveSwitchTool || tools[3].Name != liveListTool) {
 				t.Fatal("the default call did not expose the expected coding tools")

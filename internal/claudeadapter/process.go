@@ -737,6 +737,9 @@ func (p *process) handle(data []byte) {
 		}
 		if status == "completed" && envelope.Result != "" && !p.hasAssistantText(t.active(), envelope.Result) {
 			item := map[string]any{"id": uuid.NewString(), "type": "agentMessage", "text": envelope.Result, "phase": "final_answer"}
+			if p.lifecycle.manualCompact {
+				item["service"] = true
+			}
 			p.appendItem(t, item)
 			p.notifyItem(t, "item/completed", item)
 			p.lifecycle.lastText = item
@@ -849,7 +852,7 @@ func (p *process) finish(t *savedThread, status, message string) {
 	}
 	if status != "completed" && !p.server.closed && len(t.Queue) > 0 {
 		t.Queue = nil
-		item := map[string]any{"id": uuid.NewString(), "type": "agentMessage", "text": "Queued messages were cancelled because the preceding turn ended early; resend them.", "phase": "final_answer"}
+		item := map[string]any{"id": uuid.NewString(), "type": "agentMessage", "text": "Queued messages were cancelled because the preceding turn ended early; resend them.", "phase": "final_answer", "service": true}
 		p.appendItem(t, item)
 		p.notifyItem(t, "item/completed", item)
 		p.server.broadcast("thread/queue/changed", map[string]any{"threadId": t.ID})

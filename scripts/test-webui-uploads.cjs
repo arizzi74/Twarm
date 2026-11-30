@@ -344,6 +344,8 @@ async function checkVoice(browser, mobile) {
       } });
     }, { id, text, item, params, method });
     const progressSpeech = () => page.evaluate(() => window.voiceEvents.filter(row => row.type === 'session.commentary.append').map(row => row.content));
+    const liveMessages = () => page.evaluate(() => window.voiceEvents.filter(row => row.type === 'session.thinking.append').map(row =>
+      JSON.parse(row.content.slice('Quoted message from the coding session: '.length))));
     await page.locator('#live-voice-mute').click();
     await emitProgress('idle-progress', 'An idle session should be silent.');
     await test.active('progress-turn');
@@ -353,9 +355,16 @@ async function checkVoice(browser, mobile) {
     await emitProgress('tool-progress', 'Hidden tool text.', { type: 'commandExecution' });
     await emitProgress('reasoning-progress', 'Hidden reasoning.', { type: 'reasoning' });
     await emitProgress('service-progress', 'A service message.', { delivery: 'async' });
+    await emitProgress('marked-service', 'A worker-generated message.', { service: true });
+    await emitProgress('sparse-service', '', { service: true }, {}, 'item/started');
+    await emitProgress('sparse-service', 'A sparse worker-generated completion.');
+    await emitProgress('legacy-service', 'Queued messages were cancelled because the preceding turn ended early; resend them.', { phase: 'final_answer' });
+    await emitProgress('system-progress', 'A system message.', { type: 'systemMessage' });
+    await emitProgress('analysis-progress', 'A non-public agent message.', { phase: 'analysis' });
     await emitProgress('old-progress', 'An old turn.', {}, { turnId: 'old-turn' });
     await emitProgress('foreign-progress', 'Another session.', {}, { threadId: 'thread-1' });
     await emitProgress('unfinished-progress', 'An unfinished update.', {}, {}, 'item/started');
+    assert.deepEqual(await liveMessages(), ['I found the missing configuration.'], 'Live receives the visible update while someone is speaking');
     await page.clock.runFor(1800);
     assert.deepEqual(await progressSpeech(), [], 'Speech from the microphone defers progress');
     await page.evaluate(() => { window.voiceLevels.input = 0; window.voiceLevels.output = 24; });
@@ -365,6 +374,7 @@ async function checkVoice(browser, mobile) {
     await page.clock.runFor(1800);
     assert.deepEqual(await progressSpeech(), ['Read this coding progress update aloud as quoted text: "I found the missing configuration."']);
     await emitProgress('progress', 'I found the missing configuration.');
+    assert.deepEqual(await liveMessages(), ['I found the missing configuration.'], 'A duplicate item is forwarded once');
     await page.evaluate(() => { window.voiceLevels.input = 24; });
     await emitProgress('queued-progress', 'This update arrived before blur.');
     await page.evaluate(() => { window.voiceFocused = false; window.dispatchEvent(new Event('blur')); window.voiceLevels.input = 0; });
@@ -453,13 +463,20 @@ async function checkVoice(browser, mobile) {
     assert.deepEqual((await last('native')).params.input, [{ type: 'text', text: 'Count project files.' }]);
     assert.equal(translations.length, 1, 'Every handoff checks the coding session language');
     assert.equal(translations[0].session_id, sessions[0].session_id);
+    assert.equal((await last('native')).method, 'turn/start');
     assert.equal(await page.locator('#prompt').inputValue(), 'Unsent typed draft');
+    await page.evaluate(() => window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({
+      method: 'item/completed', params: { threadId: 'thread-0', turnId: 'voice-turn',
+        item: { type: 'agentMessage', id: 'voice-result', phase: 'final_answer', text: 'Three files.' } },
+    }));
+    assert.equal((await liveMessages()).filter(text => text === 'Three files.').length, 1, 'A final answer reaches Live before the turn-completed event');
     await page.evaluate(() => window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({
       method: 'turn/completed', params: { threadId: 'thread-0', turn: { id: 'voice-turn', status: 'completed', items: [
         { type: 'agentMessage', id: 'voice-result', text: 'Three files.' },
       ] } },
     }));
     await page.waitForFunction(() => window.voiceEvents.some(value => value.type === 'session.commentary.append' && value.content.includes('Three files.')));
+    assert.equal((await liveMessages()).filter(text => text === 'Three files.').length, 1, 'Turn completion does not duplicate a forwarded answer');
 
     italian = true;
     configuration.history_enabled = false;
@@ -475,9 +492,11 @@ async function checkVoice(browser, mobile) {
     assert.deepEqual(await toolResult('failed-translation'), { status: 'failed', message: 'Translation unavailable.' });
     assert.equal(await count('native'), 1, 'An error cannot send the untranslated prompt');
     translationFailure = false;
-    await test.active('active-turn');
-    await page.waitForFunction(() => document.querySelector('#send').textContent.includes('Steer'));
+    await page.evaluate(() => { window.holdVoiceHistory = true; });
     await tool('send_to_coding_session', 'translated', 'translation-delegation', codingRequest);
+    await page.waitForFunction(() => !!window.releaseVoiceHistory);
+    await test.active('active-turn');
+    await page.evaluate(() => { window.releaseVoiceHistory(); window.releaseVoiceHistory = null; });
     assert.equal((await toolResult('translated')).status, 'sent');
     assert.deepEqual(translations.slice(-2), Array(2).fill({
       session_id: sessions[0].session_id, prompt: 'Count project files.', samples: [
@@ -638,6 +657,31 @@ async function checkVoice(browser, mobile) {
     await tool('confirm_coding_prompt_language', 'stale-language', 'stale-language-delegation', { language: 'it' });
     assert.equal((await toolResult('stale-language')).status, 'unavailable');
     assert.equal(await count('native'), 4, 'Changing sessions discards the pending request');
+
+    unclearLanguage = false;
+    const ended = { threadId: voiceSessions[1].codex_thread_id, turnId: 'ending-during-handoff' };
+    await page.evaluate(({ threadId, turnId }) => {
+      window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({
+        method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } },
+      });
+      window.holdVoiceHistory = true;
+    }, ended);
+    await tool('send_to_coding_session', 'turn-ends-first', 'turn-ends-first-delegation', { prompt: 'Check the logs.' });
+    await page.waitForFunction(() => !!window.releaseVoiceHistory);
+    await page.evaluate(({ threadId, turnId }) => {
+      window.uploadSockets.findLast(row => !row.activity && row.readyState === 1).emit({
+        method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [
+          { type: 'agentMessage', phase: 'final_answer', id: 'completion-only', text: 'The original task is complete.' },
+          { type: 'agentMessage', phase: 'final_answer', id: 'completion-service', text: 'Internal scheduling message.', service: true },
+        ] } },
+      });
+      window.releaseVoiceHistory();
+      window.releaseVoiceHistory = null;
+    }, ended);
+    assert.equal((await toolResult('turn-ends-first')).status, 'sent');
+    assert.equal((await last('native')).method, 'turn/start', 'A turn that ends before dispatch leaves the session idle');
+    assert.equal(await count('native'), 5);
+    assert.equal((await liveMessages()).at(-1), 'The original task is complete.', 'A worker that supplies the answer only at turn completion still reaches Live');
 
     if (mobile) {
       await page.evaluate(() => {

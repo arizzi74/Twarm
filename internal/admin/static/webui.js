@@ -2890,6 +2890,26 @@
     if (!limits.childNodes.length) limits.textContent = 'Limits unavailable';
     limits.title = descriptions.join('\n') || 'This runtime has not reported account usage limits.';
   }
+  const legacyVoiceServiceMessages = new Set([
+    'Context compacted.',
+    'Queued messages were cancelled because the preceding turn ended early; resend them.',
+    'The queued message could not start. Queued messages were cancelled; resend them after checking the worker.',
+    'Queued messages were cancelled when the worker restarted; resend them.',
+  ]);
+  function voiceAgentMessageText(item) {
+    if (item?.type !== 'agentMessage' || item.service || item.displayNotice || item.delivery === 'async' || item.questions?.length ||
+        (item.phase && !['commentary', 'final_answer'].includes(item.phase)) || typeof item.text !== 'string') return '';
+    const text = clean(item.text).trim();
+    return legacyVoiceServiceMessages.has(text) ? '' : text;
+  }
+  function notifyLiveVoiceItem(item, turnId) {
+    if (!voiceUI?.active() || !item?.id || !turnId || typeof item.text !== 'string') return;
+    const previous = state.items.get(item.id);
+    if (previous?._complete) return;
+    const completed = { ...previous, ...item };
+    const text = voiceAgentMessageText(completed);
+    if (text) voiceUI.codingMessage(turnId, text, completed.phase === 'commentary');
+  }
   function handleEvent(message, deferRender = false) {
     const { method, params: p = {} } = message;
     if (!method) return; // Transport heartbeats must not repaint an idle transcript.
@@ -2920,12 +2940,15 @@
     else if (method === 'turn/completed') {
       questionRevision++;
       const turn = { ...p.turn, id: p.turn?.id || p.turnId, status: p.turn?.status || 'completed' };
+      if (!deferRender && voiceUI?.active()) {
+        for (const item of turn.items || []) notifyLiveVoiceItem(item, turn.id);
+      }
       if (!state.turn || state.turn === turn.id) state.turn = null;
       ingestTurn(turn); rememberTurns([turn]);
       for (const item of state.items.values()) if (item._turn === turn.id) { item._complete = true; item._terminalTurnStatus = turn.status; }
-      if (voiceUI?.active()) {
-        const final = [...state.items.values()].reverse().find(item => item._turn === turn.id && item.type === 'agentMessage' && item.phase !== 'commentary');
-        voiceUI.turnCompleted(turn.id, turn.status, final ? clean(itemText(final)) : '');
+      if (!deferRender && voiceUI?.active()) {
+        const final = [...state.items.values()].reverse().find(item => item._turn === turn.id && item.phase !== 'commentary' && voiceAgentMessageText(item));
+        voiceUI.turnCompleted(turn.id, turn.status, voiceAgentMessageText(final));
       }
 
       if (p.turn?.error) rememberSessionError(state.selected?.session_id, p.turn.error.message || 'The turn failed.', turn.id);
@@ -2937,15 +2960,11 @@
     } else if (method === 'item/started' || method === 'item/completed') {
       if (p.item) {
         const started = method === 'item/started';
-        const { id, type, phase, delivery, questions, text } = p.item;
-        const liveProgress = !deferRender && !started && p.turnId && p.turnId === state.turn &&
-          type === 'agentMessage' && phase === 'commentary' && delivery !== 'async' && !questions?.length &&
-          id && !state.items.get(id)?._complete && typeof text === 'string';
+        if (!deferRender && !started && p.turnId === state.turn) notifyLiveVoiceItem(p.item, p.turnId);
         const observed = itemMilliseconds(message._observedAtMs) ?? Date.now();
         // Item completion does not complete its parent turn. In particular, a
         // late sparse item must retain the turn's real interrupted state.
         ingestItem({ ...p.item, _liveStarted: started, _complete: !started }, { id: p.turnId }, false, true, { startedAtMs: p.startedAtMs, completedAtMs: p.completedAtMs, ...(started ? { observedStartedAtMs: observed } : { observedCompletedAtMs: observed }) });
-        if (liveProgress && voiceUI?.active()) voiceUI.progress(p.turnId, clean(text).trim());
         renderQuestions();
       }
     } else if (method === 'item/agentMessage/delta') {
@@ -3219,7 +3238,7 @@
   function voiceHistoryMessage(item, turnId, textOnly = false) {
     if (!item?.id || !turnId || item.displayNotice) return;
     const user = item.type === 'userMessage';
-    if (!user && (item.type !== 'agentMessage' || (item.phase && item.phase !== 'final_answer') || item.delivery === 'async')) return;
+    if (!user && ((item.phase && item.phase !== 'final_answer') || !voiceAgentMessageText(item))) return;
     const value = user && Array.isArray(item.content)
       ? item.content.filter(part => part?.type === 'text' && typeof part.text === 'string' && (textOnly || part.text !== '[Image]'))
         .map(part => promptText(part.text)).join('\n')
@@ -3345,7 +3364,6 @@
       return { status: 'unavailable', message: 'The coding session is not ready for a voice request.' };
     }
     const label = agentLabel();
-    const steerTurn = state.turn;
     const params = { threadId: state.selected.codex_thread_id, input: [{ type: 'text', text }] };
     state.submitting = true;
     updateControls();
@@ -3355,6 +3373,7 @@
       }
       if (!current()) return { status: 'unavailable', message: 'The coding session connection changed before the request was sent.' };
       dismissSessionError(sessionId);
+      const steerTurn = state.turn;
       const result = steerTurn ? await rpc('turn/steer', { ...params, expectedTurnId: steerTurn }) : await rpc('turn/start', params);
       if (current()) {
         const observedStatus = turnTimes.get(result?.turn?.id)?.status;

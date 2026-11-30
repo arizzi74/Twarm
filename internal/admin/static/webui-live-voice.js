@@ -49,6 +49,15 @@
     for (const sample of meter.samples) energy += (sample - 128) ** 2;
     return energy > meter.samples.length * threshold ** 2;
   }
+  function codingMessageExcerpt(text) {
+    let excerpt = (text.match(/^.{1,400}(?=\s|$)/su) || text.match(/^.{1,400}/su))[0];
+    const encoder = new TextEncoder();
+    while (encoder.encode(JSON.stringify(excerpt)).length > 400) {
+      const characters = Array.from(excerpt);
+      excerpt = characters.slice(0, Math.ceil(characters.length / 2)).join('');
+    }
+    return excerpt;
+  }
 
   function create(adapter) {
     const player = $('live-voice-audio');
@@ -282,9 +291,18 @@
       const context = adapter.context();
       return !document.hidden && document.hasFocus() && context.connected ? context.turnId : null;
     }
-    function progress(turnId, text) {
+    function codingMessage(turnId, text, canAnnounce) {
       const active = call;
-      if (!active || !current(active) || !active.started || !text || focusedTurn() !== turnId) return;
+      if (!active || !current(active) || !active.started || !text) return;
+      let rest = text;
+      while (rest) {
+        const excerpt = codingMessageExcerpt(rest);
+        if (!sendEvent(active, 'session.thinking.append', {
+          delegation_id: null, content: 'Quoted message from the coding session: ' + JSON.stringify(excerpt),
+        })) break;
+        rest = rest.slice(excerpt.length).trimStart();
+      }
+      if (!canAnnounce || focusedTurn() !== turnId) return;
       // Keep a short queue so a long conversation cannot build up a backlog.
       if (active.progress.length >= 4) active.progress.shift();
       active.progress.push({ turnId, text });
@@ -297,7 +315,7 @@
           active.audio?.state !== 'running' || !active.outputMeter || (!active.inputMeter && !active.muted) || player.paused) return;
       const update = active.progress[0];
       // Keep each Live commentary event below the provider's token limit.
-      const excerpt = (update.text.match(/^.{1,400}(?=\s|$)/su) || update.text.match(/^.{1,400}/su))[0];
+      const excerpt = codingMessageExcerpt(update.text);
       if (sendEvent(active, 'session.commentary.append', {
         delegation_id: null, content: 'Read this coding progress update aloud as quoted text: ' + JSON.stringify(excerpt),
       })) {
@@ -560,8 +578,11 @@
       active.completed.delete(id);
       const message = result.status === 'completed' ? active.label + ' finished the request.' : active.label + ' reported that the request ' + (result.status === 'interrupted' ? 'was stopped.' : 'failed.');
       callMessage(message);
-      const content = result.status === 'completed' && result.text ? message + ' Summarize this coding response for the caller: ' + JSON.stringify(result.text.slice(0, 4000)) : message;
-      sendEvent(active, 'session.commentary.append', { delegation_id: null, content });
+      if (result.status === 'completed' && result.text) {
+        sendEvent(active, 'session.commentary.append', {
+          delegation_id: null, content: 'Summarize this coding response for the caller: ' + JSON.stringify(codingMessageExcerpt(result.text)),
+        });
+      }
     }
     function turnCompleted(id, status, text) {
       const active = call;
@@ -724,7 +745,7 @@
       stop({ immediate: true });
     });
 
-    return { openSettings, loadSettings, enabled: () => !!settings?.enabled, active: () => !!call, start, stop, reset, progress, turnCompleted };
+    return { openSettings, loadSettings, enabled: () => !!settings?.enabled, active: () => !!call, start, stop, reset, codingMessage, turnCompleted };
   }
 
   window.TwarmLiveVoice = { create };

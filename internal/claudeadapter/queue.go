@@ -40,7 +40,11 @@ func (s *server) admitTurn(t *savedThread, turn *savedTurn, proc *process, userI
 	s.broadcast("turn/started", map[string]any{"threadId": t.ID, "turn": map[string]any{"id": turn.ID, "status": "inProgress"}})
 	s.broadcast("item/completed", map[string]any{"threadId": t.ID, "turnId": turn.ID, "item": userItem})
 	s.broadcastStatus(t)
-	go proc.submit(turn.ID, content)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		proc.submit(turn.ID, content)
+	}()
 }
 
 func (s *server) nextQueued(t *savedThread) {
@@ -62,7 +66,7 @@ func (s *server) nextQueued(t *savedThread) {
 		t.Queue = nil
 		if len(t.Turns) > 0 {
 			last := t.Turns[len(t.Turns)-1]
-			last.Items = append(last.Items, map[string]any{"id": uuid.NewString(), "type": "agentMessage", "text": "The queued message could not start. Queued messages were cancelled; resend them after checking the worker.", "phase": "final_answer"})
+			last.Items = append(last.Items, map[string]any{"id": uuid.NewString(), "type": "agentMessage", "text": "The queued message could not start. Queued messages were cancelled; resend them after checking the worker.", "phase": "final_answer", "service": true})
 		}
 		_ = s.save(t)
 		s.broadcast("thread/queue/changed", map[string]any{"threadId": t.ID})

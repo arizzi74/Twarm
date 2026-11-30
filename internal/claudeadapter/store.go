@@ -196,7 +196,7 @@ func loadThreads(directory string) (map[string]*savedThread, error) {
 		if len(thread.Queue) > 0 {
 			if len(thread.Turns) > 0 {
 				last := thread.Turns[len(thread.Turns)-1]
-				last.Items = append(last.Items, map[string]any{"id": uuid.NewString(), "type": "agentMessage", "text": "Queued messages were cancelled when the worker restarted; resend them.", "phase": "final_answer"})
+				last.Items = append(last.Items, map[string]any{"id": uuid.NewString(), "type": "agentMessage", "text": "Queued messages were cancelled when the worker restarted; resend them.", "phase": "final_answer", "service": true})
 			}
 			thread.Queue = nil
 		}
