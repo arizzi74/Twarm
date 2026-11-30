@@ -151,6 +151,8 @@ class NativeBuildCacheTest(unittest.TestCase):
                     self.assertIn("cmake --version", args[-1])
                     self.assertIn("apt-get install" if component == "piper" else "apk add", args[-1])
                     self.assertIn("dpkg-query -W" if component == "piper" else "apk info -vv", args[-1])
+                    if component == "piper":
+                        self.assertIn("azure.archive.ubuntu.com", args[-1])
 
     def test_unknown_toolchain_wrapper_fails_closed(self):
         (self.root / "scripts/build-whisper-linux.sh").write_text("docker run alpine:latest\n")

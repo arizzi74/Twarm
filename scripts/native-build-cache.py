@@ -70,7 +70,7 @@ def container_toolchain(component, arch):
     """
     script = (ROOT / f"scripts/build-{component}-linux.sh").read_text()
     image_match = re.search(rf"^  {arch}\) image='([^']+)'", script, re.MULTILINE)
-    install_match = re.search(r"(?:sh|bash) -ec '(.+?); bash scripts/build-", script)
+    install_match = re.search(r"(?:sh|bash) -ec '(.+?)(?:;|\n)[ \t]*bash scripts/build-", script, re.DOTALL)
     if not image_match or not install_match or "@sha256:" not in image_match[1]:
         raise ValueError(f"unrecognized pinned toolchain wrapper: {component}")
     image, install = image_match[1], install_match[1]

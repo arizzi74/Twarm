@@ -9,4 +9,13 @@ case "$arch" in
 esac
 docker run --rm --platform "linux/$arch" -e VERSION="${VERSION:-dev}" -e BUILD_JOBS="${BUILD_JOBS:-2}" \
   -v "$PWD:/src" -w /src "$image" \
-  bash -ec 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y --no-install-recommends build-essential cmake curl ca-certificates bzip2; bash scripts/build-piper.sh; chown -R '"$(id -u):$(id -g)"' dist/piper'
+  bash -ec '
+    export DEBIAN_FRONTEND=noninteractive
+    # The Azure mirror serves the same signed Jammy suites for amd64.
+    sed -Ei "s@http://(archive|security)\.ubuntu\.com/ubuntu@http://azure.archive.ubuntu.com/ubuntu@g" /etc/apt/sources.list
+    apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update -qq
+    apt-get install -o Acquire::Retries=2 -y --no-install-recommends \
+      build-essential cmake curl ca-certificates bzip2
+    bash scripts/build-piper.sh
+    chown -R '"$(id -u):$(id -g)"' dist/piper
+  '
