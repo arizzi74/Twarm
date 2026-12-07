@@ -4,7 +4,8 @@ The public project site is [Twarm](https://arizzi74.github.io/Twarm/).
 It is a static website in `site/`, published by `.github/workflows/pages.yml`
 to GitHub Pages from `main`. The site has no gateway connection, login screen,
 analytics or external asset dependencies. Its installation links point to this
-repository's installer and documentation.
+repository's installer and documentation. The Latest release links use GitHub’s
+`/releases/latest` redirect, so a new stable release needs no website deployment.
 
 ## Reproduce the screenshots
 

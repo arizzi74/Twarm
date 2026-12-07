@@ -9,6 +9,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const site = path.resolve(__dirname, '../site');
 const repo = path.resolve(__dirname, '..');
 const prefix = '/Twarm/';
+const latestRelease = 'https://github.com/arizzi74/Twarm/releases/latest';
 const screenshots = process.env.SITE_SCREENSHOTS || '/tmp/telegramgw-site-preview';
 const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
 const server = http.createServer((request, response) => {
@@ -46,8 +47,10 @@ const server = http.createServer((request, response) => {
       assert.match(await page.locator('.hero-description').textContent(), /^Boost your development workflow with a single control hub for coding agents\./);
       assert.match(await page.locator('.hero-description').textContent(), /manage multiple coding agent installations across servers/i);
       assert.match(await page.locator('.hero-description').textContent(), /Codex and Claude Code are supported today through dedicated workers/);
-      assert.equal(await page.locator('.release-pill').getAttribute('href'), 'https://github.com/arizzi74/Twarm/releases/tag/v0.7.33');
-      assert.match(await page.locator('meta[name="description"]').getAttribute('content'), /Twarm 0\.7\.33.*Codex and Claude Code/);
+      assert.equal(await page.locator('.release-pill').getAttribute('href'), latestRelease);
+      assert.equal(await page.locator('.site-footer').getByRole('link', { name: 'Latest release' }).getAttribute('href'), latestRelease);
+      assert.match(await page.locator('meta[name="description"]').getAttribute('content'), /Codex and Claude Code.*GPT Live/);
+      assert.doesNotMatch(await page.locator('body').innerText(), /\b0\.7\.33\b/);
       assert.match(await page.locator('#agents').textContent(), /Claude follow-ups are queued, not steered into the active turn/);
       assert.match(await page.locator('#agents').textContent(), /terminal attachment and project archive\/restore remain Codex-only/);
       assert.equal(await page.getByRole('link', { name: 'Twarm · Coding agent swarm control hub home', exact: true }).count(), 1);
@@ -66,6 +69,10 @@ const server = http.createServer((request, response) => {
         await page.screenshot({ path: path.join(screenshots, `site-${width}-full.png`), fullPage: true });
       }
     }
+    const voice = page.getByRole('region', { name: 'GPT Live voice chat' });
+    assert.match(await voice.innerText(), /Settings → Audio.*OpenAI Platform API key.*gpt-live-1\.1/);
+    assert.match(await voice.innerText(), /\+ → Voice chat.*microphone access.*OpenAI project’s API billing/);
+    assert.equal(await voice.locator('input').count(), 0, 'Enter the key only in the authenticated Twarm app');
     // Every local URL must work under a repository Pages prefix, not just '/'.
     const links = await page.locator('a[href],link[href],script[src],img[src]').evaluateAll(nodes => nodes.map(node => node.getAttribute('href') || node.getAttribute('src')));
     for (const link of links) {
