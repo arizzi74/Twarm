@@ -69,6 +69,45 @@ class ReleaseRecoveryTest(unittest.TestCase):
     def test_full_release_with_only_failed_publication_is_admitted(self):
         self.assertEqual(self.recover(), {'tag': self.tag, 'commit': self.commit, 'run_id': '77', 'artifact_id': '123'})
 
+    def test_artifact_download_cancellation_after_current_full_checks_is_admitted(self):
+        self.add_current_jobs()
+        self.cancel_publication_download()
+        self.assertEqual(self.recover()['artifact_id'], '123')
+
+    def test_current_full_release_requires_third_archive_check_and_all_job_outcomes(self):
+        self.add_current_jobs()
+        self.recover()
+        missing = self.jobs.pop()
+        with self.assertRaises(ValueError):
+            self.recover()
+        self.jobs.append(missing)
+        third_archive = next(job for job in self.jobs if '0.169.0' in job['name'])
+        third_archive['conclusion'] = 'failure'
+        with self.assertRaises(ValueError):
+            self.recover()
+
+    def test_cancellation_after_publication_starts_is_refused(self):
+        publish = self.cancel_publication_download()
+        publish['steps'][-1]['conclusion'] = 'cancelled'
+        with self.assertRaises(ValueError):
+            self.recover()
+
+    def add_current_jobs(self):
+        self.jobs.append(self.job('native-session-archive / native-session-archive (0.169.0, pinned)'))
+        self.jobs.extend(self.job(name, 'skipped') for name in (
+            'claude-compaction-tests', 'claude-usage-tests', 'claude-skills-tests',
+            'webui-question-tests', 'webui-tests', 'worker-maintenance-tests'))
+
+    def cancel_publication_download(self):
+        self.run['conclusion'] = 'cancelled'
+        publish = next(job for job in self.jobs if job['name'] == 'publish')
+        publish.update(conclusion='cancelled', steps=[
+            {'name': 'Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093',
+             'status': 'completed', 'conclusion': 'cancelled'},
+            {'name': 'Verify and publish through a resumable draft', 'status': 'completed', 'conclusion': 'skipped'},
+        ])
+        return publish
+
     def test_existing_successful_installer_recovery_remains_supported(self):
         self.run.update(event='workflow_dispatch', conclusion='success')
         self.jobs = [self.job('release-mode'), self.job('installer-tests'), self.job('test-and-build'), self.job('publish', 'skipped')]

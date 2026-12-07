@@ -110,7 +110,8 @@ jobs:
               require(run['repository']['full_name'] == REPOSITORY)
               require(run['head_repository']['full_name'] == REPOSITORY)
               full = run['event'] == 'push'
-              require(run['status'] == 'completed' and run['conclusion'] == ('failure' if full else 'success'))
+              require(run['status'] == 'completed')
+              require(run['conclusion'] in (('failure', 'cancelled') if full else ('success',)))
               attempt = run['run_attempt']
               require(type(attempt) is int and attempt > 0)
               jobs = pages('/actions/runs/' + run_id + '/attempts/' + str(attempt) + '/jobs', 'jobs')
@@ -127,13 +128,32 @@ jobs:
                         for target in ('linux, arm64, ubuntu-24.04-arm', 'linux, amd64, ubuntu-24.04',
                                        'darwin, arm64, macos-26', 'darwin, amd64, macos-15-intel')),
                   }
-                  archives = {job['name'] for job in jobs if job['name'].startswith('native-session-archive / native-session-archive (')}
-                  require(len(archives) == 2)
+                  archive_name = re.compile(r'native-session-archive / native-session-archive \((\d+\.\d+\.\d+), .+')
+                  archives = {job['name']: archive_name.fullmatch(job['name']) for job in jobs
+                              if job['name'].startswith('native-session-archive / native-session-archive (')}
+                  require(all(archives.values()))
+                  versions = {match[1] for match in archives.values()}
+                  require(len(archives) == len(versions))
                   required.update(archives)
-                  require(len(jobs) == len(required) + 2)
-                  require({job['name'] for job in jobs} == required | {'installer-tests', 'publish'})
+                  skipped = {'installer-tests'}
+                  if versions == {'0.163.0', '0.165.0', '0.169.0'}:
+                      skipped.update({'claude-compaction-tests', 'claude-usage-tests', 'claude-skills-tests',
+                                      'webui-question-tests', 'webui-tests', 'worker-maintenance-tests'})
+                  else:
+                      require(versions == {'0.163.0', '0.165.0'})
+                  require(len(jobs) == len(required) + len(skipped) + 1)
+                  require({job['name'] for job in jobs} == required | skipped | {'publish'})
                   expected_jobs = [(name, 'success') for name in required]
-                  expected_jobs += [('installer-tests', 'skipped'), ('publish', 'failure')]
+                  expected_jobs += [(name, 'skipped') for name in skipped]
+                  expected_jobs.append(('publish', 'cancelled' if run['conclusion'] == 'cancelled' else 'failure'))
+                  if run['conclusion'] == 'cancelled':
+                      # Recover a cancelled artifact transfer only if publication never started.
+                      publish = next(job for job in jobs if job['name'] == 'publish')
+                      steps = {step['name']: (step['status'], step['conclusion']) for step in publish['steps']}
+                      require(len(steps) == len(publish['steps']))
+                      require(steps.get('Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093')
+                              == ('completed', 'cancelled'))
+                      require(steps.get('Verify and publish through a resumable draft') == ('completed', 'skipped'))
               else:
                   expected_jobs = [('release-mode', 'success'), ('installer-tests', 'success'),
                                    ('test-and-build', 'success'), ('publish', 'skipped')]
