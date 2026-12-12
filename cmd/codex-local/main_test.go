@@ -10,8 +10,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iaia/telegramgw/internal/buildinfo"
 	"github.com/iaia/telegramgw/internal/codexadapter"
 )
+
+func TestVersionMatchesGateway(t *testing.T) {
+	for _, arg := range []string{"version", "--version"} {
+		var out, stderr bytes.Buffer
+		if err := run([]string{arg}, &out, &stderr); err != nil || out.String() != buildinfo.Version+"\n" || stderr.Len() != 0 {
+			t.Fatalf("%s: %q, %q, %v", arg, out.String(), stderr.String(), err)
+		}
+	}
+}
 
 func TestAttachCommandUsesRemoteResume(t *testing.T) {
 	if got, want := attachCommand("/tmp/private.sock", "thr_1"), []string{"--remote", "unix:///tmp/private.sock", "resume", "thr_1"}; !reflect.DeepEqual(got, want) {

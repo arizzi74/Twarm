@@ -14,7 +14,7 @@ func (s *Server) loginOptions(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	settings, err := s.store.AdminPasswordSettings(r.Context())
+	available, err := s.store.PasswordLoginAvailable(r.Context())
 	if err != nil {
 		fail(w, err)
 		return
@@ -25,7 +25,7 @@ func (s *Server) loginOptions(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(csrfCookie); err != nil || c.Value == "" {
 		s.setRequestCSRF(w, r)
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"passkey": true, "password": settings.Enabled})
+	writeJSON(w, http.StatusOK, map[string]bool{"passkey": true, "password": available})
 }
 
 func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) {
@@ -69,14 +69,17 @@ func (s *Server) passwordSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	var credential registry.AdminCredential
+	var ok bool
 	if r.Method == http.MethodGet {
-		if _, ok := s.requireAuth(w, r, false); !ok {
-			return
-		}
+		credential, ok = s.requireAuth(w, r, false)
 	} else {
-		if _, ok := s.requireFreshAuth(w, r); !ok {
-			return
-		}
+		credential, ok = s.requireFreshAuth(w, r)
+	}
+	if !ok {
+		return
+	}
+	if r.Method != http.MethodGet {
 		cookie, _ := r.Cookie(adminCookie)
 		var err error
 		if r.Method == http.MethodDelete {
@@ -95,6 +98,8 @@ func (s *Server) passwordSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			switch {
+			case errors.Is(err, registry.ErrWebUserConflict):
+				writeJSON(w, http.StatusConflict, map[string]string{"message": "That login name is already in use."})
 			case errors.Is(err, registry.ErrAdminPasswordPolicy):
 				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "password_policy", "message": "Use a username of 1–64 bytes without control characters and a password of 12–256 bytes."})
 			case errors.Is(err, registry.ErrAdminReauthenticationRequired):
@@ -119,7 +124,7 @@ func (s *Server) passwordSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	settings, err := s.store.AdminPasswordSettings(r.Context())
+	settings, err := s.store.UserPasswordSettings(r.Context(), credential.Access.ID)
 	if err != nil {
 		fail(w, err)
 		return

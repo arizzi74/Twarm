@@ -14,7 +14,8 @@ func (s *Server) webuiCapacityRetry(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, true); !ok {
+	credential, ok := s.requireUser(w, r, true)
+	if !ok {
 		return
 	}
 	var in struct {
@@ -28,6 +29,9 @@ func (s *Server) webuiCapacityRetry(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(in.SessionID)
 	if err != nil || id == uuid.Nil || in.ErrorRevision == "" || len(in.ErrorRevision) > 256 || (in.Action != "schedule" && in.Action != "cancel") {
 		bad(w)
+		return
+	}
+	if !visibleSession(w, r, credential.Access, id.String()) {
 		return
 	}
 	retry, err := s.store.SetCapacityRetry(r.Context(), id, in.ErrorRevision, in.Action, time.Now().UTC())

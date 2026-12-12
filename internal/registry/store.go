@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,10 +32,12 @@ var (
 
 // Store is safe for concurrent use. The caller owns its lifecycle.
 type Store struct {
-	pool     *dbPool
-	activity sessionActivityHub
-	webpush  webPushHub
-	voice    telegramVoiceHub
+	pool          *dbPool
+	accessMu      sync.Mutex
+	accessChanged chan struct{}
+	activity      sessionActivityHub
+	webpush       webPushHub
+	voice         telegramVoiceHub
 }
 
 // Open creates or opens a private SQLite database file and configures durable

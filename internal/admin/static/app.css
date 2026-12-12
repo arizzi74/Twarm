@@ -14,3 +14,36 @@
 #worker-runtime-fields{border:0;padding:0;margin:0;min-width:0}#worker-runtime-fields:disabled{opacity:.6}#worker-runtime-fields .audio-toggle{margin-top:14px}#worker-runtime-fields .audio-toggle input{margin:0}
 
 .admin-brand{display:inline-flex;align-items:center;margin:0 0 4px;color:#B5F53A;text-decoration:none}.admin-brand img{display:block;width:161px;height:auto;max-width:100%}
+
+/* Web accounts and session sharing */
+#user-add{flex-shrink:0}
+#users-status:empty,#user-sessions:empty{display:none}
+.web-user .badges{margin-top:7px}
+.web-user p{margin:6px 0 0}
+#user-dialog{width:min(610px,calc(100% - 24px))}
+#user-fields{min-width:0;margin:0;padding:0;border:0}
+.user-identity,.user-filter{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;align-items:center}
+.user-filter{grid-template-columns:minmax(0,1fr) auto}
+#user-scope,#user-search{margin-bottom:8px}
+#user-regular>label:first-child{margin-top:6px}
+#user-sessions{max-height:min(230px,30dvh);overflow:auto;border:1px solid #40566b;border-radius:8px;background:#101b25;overscroll-behavior:contain}
+#user-dialog .user-choice{display:flex;align-items:flex-start;gap:12px;color:#edf2f7;cursor:pointer;margin:0;padding:10px 0;line-height:1.45;overflow-wrap:anywhere}
+#user-dialog .user-choice input{width:19px;height:19px;min-height:0;flex:none;margin:1px 0 0;accent-color:#78d1c0}
+.user-choice small{display:block;color:#a5b8c8;font-size:.8rem;margin-top:3px}
+#user-sessions .user-choice{padding:10px 12px}
+.user-session-id{color:#a5b8c8;font: .8rem ui-monospace,monospace}
+#user-sessions .user-choice+.user-choice{border-top:1px solid #2c3d4e}
+#user-sessions .user-choice:has(:checked){background:#173439;color:#9bebd0}
+#user-sessions .user-choice:hover{background:#203341}
+#user-dialog #user-disabled-row{border-top:1px solid #40566b;margin-top:12px;padding-top:16px}
+#user-edit-note{margin:0}
+#user-link-help{overflow-wrap:anywhere}
+#user-url{font-family:ui-monospace,monospace;font-size:.86rem}
+#user-form .bot-dialog-actions{position:sticky;bottom:-24px;padding:14px 0 20px;margin:10px 0 -18px;background:#17212d;border-top:1px solid #304154}
+@media(max-width:600px){
+  .user-identity{grid-template-columns:minmax(0,1fr);gap:0}
+  .user-identity label+label{margin-top:2px}
+  #user-form .bot-dialog-actions{bottom:-20px}
+  #user-dialog .bot-dialog-actions button{flex:auto}
+  .web-user .worker-actions{flex-shrink:1}
+}

@@ -39,7 +39,12 @@ func (s *Server) webuiCreation(w http.ResponseWriter, r *http.Request, operation
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, r.Method == http.MethodPost); !ok {
+	credential, ok := s.requireUser(w, r, r.Method == http.MethodPost)
+	if !ok {
+		return
+	}
+	if !credential.Access.CanCreateSessions {
+		forbidden(w)
 		return
 	}
 	var result registry.WebUICreationResult
@@ -59,7 +64,7 @@ func (s *Server) webuiCreation(w http.ResponseWriter, r *http.Request, operation
 			bad(w)
 			return
 		}
-		result, err = s.store.WebUICreation(r.Context(), workerID, requestID, operation)
+		result, err = s.store.WebUICreationFor(r.Context(), credential.Access, workerID, requestID, operation)
 	} else if operation == protocol.NewSession {
 		var in struct {
 			webUICreationTargetInput
@@ -74,6 +79,7 @@ func (s *Server) webuiCreation(w http.ResponseWriter, r *http.Request, operation
 			bad(w)
 			return
 		}
+		target.Requester = credential.Access
 		result, err = s.store.QueueWebUISessionCreation(r.Context(), target, in.Name, in.CWD)
 	} else {
 		var in struct {
@@ -90,7 +96,12 @@ func (s *Server) webuiCreation(w http.ResponseWriter, r *http.Request, operation
 			bad(w)
 			return
 		}
+		target.Requester = credential.Access
 		result, err = s.store.QueueWebUIWorkspace(r.Context(), target, request)
+	}
+	if errors.Is(err, registry.ErrAdminSessionInvalid) {
+		unauthorized(w)
+		return
 	}
 	if errors.Is(err, registry.ErrWebUICreationNotFound) {
 		http.NotFound(w, r)

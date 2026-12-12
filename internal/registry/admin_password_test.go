@@ -121,7 +121,7 @@ func TestAdminPasswordPolicyDisabledAndPasskeyIsolation(t *testing.T) {
 func TestAdminPasswordSettingsRequireCurrentRecentBootstrappedSession(t *testing.T) {
 	s := integrationStore(t)
 	ctx := context.Background()
-	beforeBootstrap, _ := webPushTestLogin(t, s)
+	beforeBootstrap := draftLogin(t, s, "unregistered-owner")
 	if err := s.SetAdminPassword(ctx, beforeBootstrap, "operator", testAdminPassword); !errors.Is(err, ErrAdminCredentialGone) {
 		t.Fatalf("unbootstrapped settings accepted: %v", err)
 	}
@@ -259,7 +259,7 @@ func TestAdminPasswordLoginFencesChangedHashAndRevokedPredecessor(t *testing.T) 
 	ctx := context.Background()
 	token, _ := passwordTestAdmin(t, s)
 	passwordTestEnable(t, s, token)
-	stale, err := s.adminPasswordLoginSnapshot(ctx, "")
+	stale, err := s.adminPasswordLoginSnapshot(ctx, "", "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestAdminPasswordLoginFencesChangedHashAndRevokedPredecessor(t *testing.T) 
 	if _, err = s.completeAdminPasswordLogin(ctx, stale, "Browser"); !errors.Is(err, ErrAdminPasswordInvalid) {
 		t.Fatalf("password changed during verification accepted: %v", err)
 	}
-	first, err := s.adminPasswordLoginSnapshot(ctx, token)
+	first, err := s.adminPasswordLoginSnapshot(ctx, token, "operator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestAdminPasswordLoginFencesChangedHashAndRevokedPredecessor(t *testing.T) 
 		t.Fatalf("simultaneous stale predecessor replay accepted: %v", err)
 	}
 	current := passwordTestLogin(t, s, "")
-	revoked, err := s.adminPasswordLoginSnapshot(ctx, current)
+	revoked, err := s.adminPasswordLoginSnapshot(ctx, current, "operator")
 	if err != nil {
 		t.Fatal(err)
 	}

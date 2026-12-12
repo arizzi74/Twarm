@@ -56,6 +56,15 @@ func TestWebUICreationRequiresAuthenticationOriginCSRFAndFrozenTarget(t *testing
 }
 
 func TestWebUICreationInventoryAndReadOnlyRecoveryWithoutExistingSession(t *testing.T) {
+	checkWebUICreationInventory(t, false)
+}
+
+func TestWebUserSessionCreationWithoutExistingAccess(t *testing.T) {
+	checkWebUICreationInventory(t, true)
+}
+
+func checkWebUICreationInventory(t *testing.T, regular bool) {
+	t.Helper()
 	ctx := t.Context()
 	store := adminIntegrationStore(t)
 	token := webuiTestLogin(t, store)
@@ -73,6 +82,15 @@ func TestWebUICreationInventoryAndReadOnlyRecoveryWithoutExistingSession(t *test
 	hello := protocol.Hello{WorkerID: worker.ID.String(), WorkerName: worker.Name, OS: "linux", Arch: "arm64", ProtocolMin: 1, ProtocolMax: 1, SupportsSessionWorkspaces: true, SupportsWebUISessionCreation: true, Runtimes: []protocol.Runtime{{ID: runtimeID.String(), WorkerID: worker.ID.String(), Name: "private-sentinel runtime", ProfileID: "main", Generation: 1, State: "running", DefaultCWD: "/home/private-sentinel"}}}
 	if _, err := store.RegisterConnection(ctx, workerToken, connection, hello); err != nil {
 		t.Fatal(err)
+	}
+	var peer string
+	if regular {
+		settings := registry.WebUserSettings{Name: "Other creator", WebPermissions: registry.WebPermissions{CanCreateSessions: true}}
+		_, peer, _ = invitedBrowser(t, server, token, settings)
+		settings.Name = "Creator"
+		_, token, _ = invitedBrowser(t, server, token, settings)
+		testUserRequest(t, server, token, "GET", webAPI+"live-voice/settings", "", 403)
+		testUserRequest(t, server, token, "GET", webAPI+"telegram-bots", "", 403)
 	}
 	response := webUICommandRequestForTest(server, "GET", "/tgw/api/v1/webui/sessions", "", token, "", "", "")
 	var inventory struct {
@@ -103,6 +121,14 @@ func TestWebUICreationInventoryAndReadOnlyRecoveryWithoutExistingSession(t *test
 	event := protocol.Event{ID: uuid.NewString(), Seq: 1, WorkerID: worker.ID.String(), RuntimeID: runtimeID.String(), RuntimeGeneration: 1, Kind: "command_completed", OccurredAt: time.Now().UTC(), Data: raw}
 	if err := store.IngestEvent(ctx, worker.ID, connection, event); err != nil {
 		t.Fatal(err)
+	}
+	if regular {
+		creatorView := testUserRequest(t, server, token, "GET", webAPI+"sessions", "", 200)
+		otherView := testUserRequest(t, server, peer, "GET", webAPI+"sessions", "", 200)
+		if !strings.Contains(creatorView, session.ID) || strings.Contains(otherView, session.ID) {
+			t.Fatal("new session was not scoped to the creator")
+		}
+		testUserRequest(t, server, peer, "GET", webAPI+"sessions/new?worker_id="+worker.ID.String()+"&request_id="+requestID.String(), "", 404)
 	}
 	for _, parameter := range []string{"request_id", "command_id"} {
 		response = webUICommandRequestForTest(server, "GET", "/tgw/api/v1/webui/sessions/new?worker_id="+worker.ID.String()+"&"+parameter+"="+requestID.String(), "", token, "", "", "")

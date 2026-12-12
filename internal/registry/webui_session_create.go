@@ -24,6 +24,7 @@ type WebUICreationTarget struct {
 	RuntimeID         uuid.UUID
 	RuntimeGeneration uint64
 	RequestID         uuid.UUID
+	Requester         WebAccess `json:"-"` // Authenticated Web UI account, outside worker payload.
 }
 
 // WebUICreationResult is a typed projection of a validated command outcome.
@@ -78,7 +79,16 @@ func (s *Store) queueWebUICreation(ctx context.Context, target WebUICreationTarg
 		return WebUICreationResult{}, err
 	}
 	defer tx.Rollback(ctx)
-	previous, err := readWebUICreation(ctx, tx, target.WorkerID, target.RequestID, operation)
+	user := target.Requester
+	if user.ID != 0 {
+		if !user.CanCreateSessions {
+			return WebUICreationResult{}, ErrWebUICreationNotFound
+		}
+		if err := user.checkBrowser(ctx, tx); err != nil {
+			return WebUICreationResult{}, err
+		}
+	}
+	previous, err := readWebUICreation(ctx, tx, target.WorkerID, target.RequestID, operation, user)
 	if err == nil {
 		var payload []byte
 		if err := tx.QueryRow(ctx, `SELECT payload FROM commands WHERE command_id=$1`, target.RequestID).Scan(&payload); err != nil {
@@ -134,11 +144,11 @@ func (s *Store) queueWebUICreation(ctx context.Context, target WebUICreationTarg
 	if err != nil {
 		return WebUICreationResult{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO commands (command_id,source,worker_id,runtime_id,runtime_generation,operation,payload,status,expires_at)
-	    VALUES ($1,'webui',$2,$3,$4,$5,$6,'pending',$7)`, target.RequestID, target.WorkerID, target.RuntimeID, int64(target.RuntimeGeneration), string(operation), string(payload), command.ExpiresAt); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO commands (command_id,source,worker_id,runtime_id,runtime_generation,operation,payload,status,expires_at,web_user_id)
+	    VALUES ($1,'webui',$2,$3,$4,$5,$6,'pending',$7,NULLIF($8,0))`, target.RequestID, target.WorkerID, target.RuntimeID, int64(target.RuntimeGeneration), string(operation), string(payload), command.ExpiresAt, user.ID); err != nil {
 		return WebUICreationResult{}, err
 	}
-	result, err := readWebUICreation(ctx, tx, target.WorkerID, target.RequestID, operation)
+	result, err := readWebUICreation(ctx, tx, target.WorkerID, target.RequestID, operation, user)
 	if err != nil {
 		return WebUICreationResult{}, err
 	}
@@ -160,16 +170,24 @@ func webUICreationConflict() *protocol.Error {
 }
 
 func (s *Store) WebUICreation(ctx context.Context, workerID, requestID uuid.UUID, operation protocol.Operation) (WebUICreationResult, error) {
-	return readWebUICreation(ctx, s.pool, workerID, requestID, operation)
+	return readWebUICreation(ctx, s.pool, workerID, requestID, operation, WebAccess{})
+}
+
+func (s *Store) WebUICreationFor(ctx context.Context, user WebAccess, workerID, requestID uuid.UUID, operation protocol.Operation) (WebUICreationResult, error) {
+	if user.ID == 0 || !user.CanCreateSessions {
+		return WebUICreationResult{}, ErrWebUICreationNotFound
+	}
+	return readWebUICreation(ctx, s.pool, workerID, requestID, operation, user)
 }
 
 func readWebUICreation(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) *dbRow
-}, workerID, requestID uuid.UUID, operation protocol.Operation) (WebUICreationResult, error) {
+}, workerID, requestID uuid.UUID, operation protocol.Operation, user WebAccess) (WebUICreationResult, error) {
 	var result WebUICreationResult
 	var code string
 	err := db.QueryRow(ctx, `SELECT command_id,worker_id,runtime_id,runtime_generation,status,COALESCE(error_code,'') FROM commands
-	    WHERE command_id=$1 AND worker_id=$2 AND source='webui' AND operation=$3 AND session_id IS NULL`, requestID, workerID, string(operation)).
+	    WHERE command_id=$1 AND worker_id=$2 AND source='webui' AND operation=$3 AND session_id IS NULL
+        AND ($4 OR COALESCE(web_user_id,0)=$5)`, requestID, workerID, string(operation), user.IsAdmin, user.ID).
 		Scan(&result.CommandID, &result.WorkerID, &result.RuntimeID, &result.RuntimeGeneration, &result.Status, &code)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrWebUICreationNotFound

@@ -157,7 +157,7 @@ const data = {
     assert.equal(await page.locator('.admin-brand img').getAttribute('src'), '/tgw/webui/static/twarm_logo+name.svg');
     assert.equal(await page.locator('.admin-brand img').evaluate(image => image.complete && image.naturalWidth > 0), true, 'The supplied wordmark loads as a standalone SVG');
     assert.equal(await page.getByRole('link', { name: 'Open Twarm', exact: true }).getAttribute('href'), '/tgw/webui/');
-    const sectionIDs = ['telegram-bots-section', 'audio-section', 'session-section', 'worker-section', 'passkey-section', 'browser-session-section', 'password-section'];
+    const sectionIDs = ['telegram-bots-section', 'audio-section', 'session-section', 'worker-section', 'users-section', 'passkey-section', 'browser-session-section', 'password-section'];
     for (const id of sectionIDs) {
       const section = page.locator('#' + id);
       assert.equal(await section.evaluate(node => node.tagName), 'DETAILS', id + ' uses a native disclosure');

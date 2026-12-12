@@ -46,7 +46,7 @@
         <div class="font-controls" role="group" aria-label="Conversation font size"><button id="font-decrease" class="quiet" type="button" aria-label="Decrease font size" title="Decrease conversation font size">−</button><output id="font-size" aria-live="polite">14px</output><button id="font-increase" class="quiet" type="button" aria-label="Increase font size" title="Increase conversation font size">+</button></div>
         <button id="disconnect" class="quiet" hidden>Disconnect</button>
       </header>
-      <div id="connection" data-state="connecting" role="status" aria-live="polite"><span id="connection-dot" aria-hidden="true"></span><span id="connection-summary"><span id="connection-text">Connecting to gateway…</span><span id="telegram-bot-status" role="status" hidden></span></span><button id="reconnect" class="quiet" hidden>Reconnect</button><span class="telegram-bot-binding"><label for="telegram-bot">Bind Telegram bot</label><select id="telegram-bot" aria-describedby="telegram-bot-status" disabled><option value="">&lt;no bot&gt;</option></select></span></div>
+      <div id="connection" data-state="connecting" role="status" aria-live="polite"><span id="connection-dot" aria-hidden="true"></span><span id="connection-summary"><span id="connection-text">Connecting to gateway…</span><span id="telegram-bot-status" role="status" hidden></span></span><button id="reconnect" class="quiet" hidden>Reconnect</button><span class="telegram-bot-binding" hidden><label for="telegram-bot">Bind Telegram bot</label><select id="telegram-bot" aria-describedby="telegram-bot-status" disabled><option value="">&lt;no bot&gt;</option></select></span></div>
       <div id="auth" class="welcome" hidden>
         <img class="welcome-mark" src="/tgw/webui/static/twarm_logo.svg" width="80" height="80" alt="" aria-hidden="true"><h2 id="auth-title">Sign in to Twarm</h2><p id="auth-description">Use your Twarm Gateway passkey to open your sessions.</p>
         <div class="session-trust-options">
@@ -85,7 +85,7 @@
               <button id="upload-file" type="button">Upload file</button>
               <button id="upload-photo" type="button" hidden>Upload photo</button>
               <button id="capture-photo" type="button" hidden>Camera</button>
-              <button id="start-live-voice" type="button">Voice chat</button>
+              <button id="start-live-voice" type="button" hidden>Voice chat</button>
             </div>
           </div>
           <span class="prompt-mark" aria-hidden="true">›</span><label for="prompt" class="sr-only">Message Codex</label><textarea id="prompt" rows="1" placeholder="Ask Codex to do anything" maxlength="200000" spellcheck="true"></textarea><div class="send-controls"><button id="stop" type="button" class="quiet" hidden>Stop</button><button id="send" type="submit" class="primary" disabled>Send ↑</button></div>
@@ -130,6 +130,7 @@
   </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <div class="settings-heading"><h2 id="settings-title">Settings</h2><button id="close-settings" type="button" class="quiet" aria-label="Close settings" autofocus>×</button></div>
+    <p id="signed-in-user" class="small muted" hidden></p>
     <section class="settings-section" aria-labelledby="draft-settings-title">
       <h3 id="draft-settings-title">Draft recovery</h3>
       <div class="draft-recovery-control"><label><input id="draft-recovery-enabled" type="checkbox" aria-describedby="draft-recovery-status"> Recover encrypted text drafts after sign-in</label><p id="draft-recovery-status" class="small muted" role="status">Optional · kept for 30 minutes · images excluded.</p></div>
@@ -138,7 +139,7 @@
       <h3 id="notification-settings-title">Notifications</h3>
       <div class="notifications-control"><button id="toggle-notifications" class="quiet" type="button" aria-describedby="notifications-status" aria-pressed="false" disabled>Notifications</button><p id="notifications-status" role="status">Sign in to manage notifications.</p></div>
     </section>
-    <section class="settings-section" aria-labelledby="live-voice-settings-title">
+    <section class="settings-section" aria-labelledby="live-voice-settings-title" hidden>
       <h3 id="live-voice-settings-title">Audio</h3>
       <form id="live-voice-settings-form">
         <label class="live-voice-enable"><input id="live-voice-enabled" type="checkbox" disabled> Enable Live voice</label>
@@ -160,7 +161,7 @@
         <p id="live-voice-settings-message" class="small muted" role="status"></p>
       </form>
     </section>
-    <div class="settings-console"><a href="/tgw/webui/admin/">Open operations console</a></div>
+    <div class="settings-console" hidden><a href="/tgw/webui/admin/">Open operations console</a></div>
   </dialog>
   <dialog id="logout-dialog" aria-labelledby="logout-title" aria-describedby="logout-description">
     <h2 id="logout-title">Log out?</h2>

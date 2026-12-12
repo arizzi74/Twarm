@@ -155,7 +155,7 @@ func (s *Store) CompleteAdminLogin(ctx context.Context, ceremonyID uuid.UUID, bi
 		return "", ErrAdminCredentialGone
 	}
 	var handle []byte
-	if err = tx.QueryRow(ctx, `SELECT user_handle FROM admin_credentials WHERE credential_id=$1 AND kind='passkey' AND revoked_at IS NULL`, credential.ID).Scan(&handle); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT c.user_handle FROM admin_credentials c JOIN admin_users u ON u.user_handle=c.user_handle AND u.enabled WHERE c.credential_id=$1 AND c.kind='passkey' AND c.revoked_at IS NULL`, credential.ID).Scan(&handle); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrAdminCredentialGone
 		}

@@ -36,6 +36,7 @@ const (
 // the library's complete durable credential in CredentialJSON; password
 // records use an empty object and keep their hash in a separate table.
 type AdminCredential struct {
+	Access         WebAccess `json:"-"` // Set only for a validated browser session.
 	ID             []byte
 	UserHandle     []byte
 	Kind           string
@@ -231,7 +232,7 @@ func (s *Store) ReadAdminCeremony(ctx context.Context, id uuid.UUID, purpose, bi
 }
 
 // CompleteBootstrapCredential atomically consumes the bootstrap secret and
-// creates the singleton user handle plus its initial credential.
+// creates the original administrator handle plus its initial credential.
 func (s *Store) CompleteBootstrapCredential(ctx context.Context, ceremonyID uuid.UUID, binding, bootstrap string, credential AdminCredential) error {
 	if len(credential.ID) == 0 || len(credential.UserHandle) < 16 || len(credential.CredentialJSON) == 0 {
 		return ErrAdminBootstrapInvalid
@@ -256,7 +257,7 @@ func (s *Store) CompleteBootstrapCredential(ctx context.Context, ceremonyID uuid
 	if err = claimAdminCeremony(ctx, tx, ceremonyID, "registration", binding); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO admin_users (user_id,user_handle) VALUES (1,$1)`, credential.UserHandle); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO admin_users (user_id,user_handle,name,is_admin) VALUES (1,$1,'admin',1)`, credential.UserHandle); err != nil {
 		return fmt.Errorf("registry: create admin user: %w", err)
 	}
 	if err = insertAdminCredential(ctx, tx, credential); err != nil {
@@ -278,7 +279,7 @@ func (s *Store) CompleteAdminCredential(ctx context.Context, ceremonyID uuid.UUI
 	}
 	defer tx.Rollback(ctx)
 	var handle []byte
-	if err = tx.QueryRow(ctx, `SELECT user_handle FROM admin_users WHERE user_id=1`).Scan(&handle); err != nil || subtle.ConstantTimeCompare(handle, credential.UserHandle) != 1 {
+	if err = tx.QueryRow(ctx, `SELECT user_handle FROM admin_users WHERE user_handle=$1 AND is_admin AND enabled AND invite_hash IS NULL`, credential.UserHandle).Scan(&handle); err != nil {
 		return ErrAdminCredentialGone
 	}
 	if err = claimAdminCeremony(ctx, tx, ceremonyID, "registration", binding); err != nil {
@@ -295,7 +296,7 @@ func (s *Store) AddAdminCredential(ctx context.Context, credential AdminCredenti
 		return ErrAdminCredentialGone
 	}
 	var handle []byte
-	if err := s.pool.QueryRow(ctx, `SELECT user_handle FROM admin_users WHERE user_id=1`).Scan(&handle); err != nil || subtle.ConstantTimeCompare(handle, credential.UserHandle) != 1 {
+	if err := s.pool.QueryRow(ctx, `SELECT user_handle FROM admin_users WHERE user_handle=$1 AND is_admin AND enabled AND invite_hash IS NULL`, credential.UserHandle).Scan(&handle); err != nil {
 		return ErrAdminCredentialGone
 	}
 	return insertAdminCredential(ctx, s.pool, credential)
@@ -331,7 +332,7 @@ func insertAdminCredential(ctx context.Context, db adminDB, credential AdminCred
 	return nil
 }
 
-// AdminUser returns the singleton passkey owner and all active credentials.
+// AdminUser returns the original administrator and their passkeys.
 func (s *Store) AdminUser(ctx context.Context) ([]byte, []AdminCredential, error) {
 	var handle []byte
 	if err := s.pool.QueryRow(ctx, `SELECT user_handle FROM admin_users WHERE user_id=1`).Scan(&handle); err != nil {
@@ -345,8 +346,12 @@ func (s *Store) AdminUser(ctx context.Context) ([]byte, []AdminCredential, error
 }
 
 func (s *Store) AdminCredentials(ctx context.Context) ([]AdminCredential, error) {
+	return s.UserPasskeys(ctx, 1)
+}
+
+func (s *Store) UserPasskeys(ctx context.Context, userID int64) ([]AdminCredential, error) {
 	rows, err := s.pool.Query(ctx, `SELECT credential_id,user_handle,credential_json,created_at,last_used_at,revoked_at
-		FROM admin_credentials WHERE kind='passkey' ORDER BY created_at`)
+		FROM admin_credentials WHERE kind='passkey' AND user_handle=(SELECT user_handle FROM admin_users WHERE user_id=$1) ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("registry: list admin credentials: %w", err)
 	}
@@ -399,6 +404,10 @@ func (s *Store) TouchAdminCredential(ctx context.Context, credential AdminCreden
 }
 
 func (s *Store) RevokeAdminCredential(ctx context.Context, id []byte) error {
+	return s.RevokeUserPasskey(ctx, 1, id)
+}
+
+func (s *Store) RevokeUserPasskey(ctx context.Context, userID int64, id []byte) error {
 	// Keep at least one active credential so an authenticated operator cannot
 	// accidentally lose the recovery method for password authentication.
 	tx, err := s.pool.Begin(ctx)
@@ -406,23 +415,15 @@ func (s *Store) RevokeAdminCredential(ctx context.Context, id []byte) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT credential_id FROM admin_credentials WHERE kind='passkey' AND revoked_at IS NULL`)
-	if err != nil {
-		return err
-	}
-	n := 0
-	for rows.Next() {
-		n++
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM admin_credentials WHERE kind='passkey' AND revoked_at IS NULL
+ AND user_handle=(SELECT user_handle FROM admin_users WHERE user_id=$1)`, userID).Scan(&n); err != nil {
 		return err
 	}
 	if n <= 1 {
 		return errors.New("registry: cannot revoke the final admin credential")
 	}
-	ct, err := tx.Exec(ctx, `UPDATE admin_credentials SET revoked_at=(strftime('%Y-%m-%dT%H:%M:%f','now') || '000000Z') WHERE credential_id=$1 AND kind='passkey' AND revoked_at IS NULL`, id)
+	ct, err := tx.Exec(ctx, `UPDATE admin_credentials SET revoked_at=(strftime('%Y-%m-%dT%H:%M:%f','now') || '000000Z') WHERE credential_id=$1 AND kind='passkey' AND revoked_at IS NULL AND user_handle=(SELECT user_handle FROM admin_users WHERE user_id=$2)`, id, userID)
 	if err != nil {
 		return err
 	}
@@ -459,14 +460,29 @@ func (s *Store) CreateAdminSession(ctx context.Context, credentialID []byte) (st
 
 func (s *Store) ValidateAdminSession(ctx context.Context, token string) (AdminCredential, error) {
 	var c AdminCredential
-	err := s.pool.QueryRow(ctx, `SELECT c.credential_id,c.user_handle,c.credential_json,c.created_at,c.last_used_at,c.revoked_at,c.kind
+	var ids []byte
+	a := &c.Access
+	err := s.pool.QueryRow(ctx, `SELECT c.credential_id,c.user_handle,c.credential_json,c.created_at,c.last_used_at,c.revoked_at,c.kind,
+      s.session_id,u.user_id,u.name,u.is_admin,u.all_sessions,u.can_create_sessions,u.can_use_voice,u.can_bind_telegram,`+webSessionIDsSQL+`
       FROM admin_sessions s JOIN admin_credentials c ON c.credential_id=s.credential_id
-      WHERE s.token_hash=$1 AND s.expires_at>(strftime('%Y-%m-%dT%H:%M:%f','now') || '000000Z') AND s.revoked_at IS NULL AND c.revoked_at IS NULL`, hashSecret(token)).Scan(&c.ID, &c.UserHandle, &c.CredentialJSON, &c.CreatedAt, &c.LastUsedAt, &c.RevokedAt, &c.Kind)
+      JOIN admin_users u ON u.user_handle=c.user_handle AND u.enabled AND (c.kind='passkey' OR u.is_admin)
+      WHERE s.token_hash=$1 AND s.expires_at>(strftime('%Y-%m-%dT%H:%M:%f','now') || '000000Z') AND s.revoked_at IS NULL AND c.revoked_at IS NULL`, hashSecret(token)).Scan(&c.ID, &c.UserHandle, &c.CredentialJSON, &c.CreatedAt, &c.LastUsedAt, &c.RevokedAt, &c.Kind, &a.browserID, &a.ID, &a.Name, &a.IsAdmin, &a.AllSessions, &a.CanCreateSessions, &a.CanUseVoice, &a.CanBindTelegram, &ids)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AdminCredential{}, ErrAdminSessionInvalid
 	}
 	if err != nil {
 		return AdminCredential{}, fmt.Errorf("registry: validate admin session: %w", err)
+	}
+	a.normalize()
+	if !a.AllSessions {
+		var sessions []string
+		if err := json.Unmarshal(ids, &sessions); err != nil {
+			return AdminCredential{}, err
+		}
+		a.sessions = make(map[string]bool, len(sessions))
+		for _, id := range sessions {
+			a.sessions[id] = true
+		}
 	}
 	_, _ = s.pool.Exec(ctx, `UPDATE admin_sessions SET last_seen_at=(strftime('%Y-%m-%dT%H:%M:%f','now') || '000000Z') WHERE token_hash=$1 AND (last_seen_at IS NULL OR last_seen_at < (strftime('%Y-%m-%dT%H:%M:%f','now','-1 minute') || '000000Z'))`, hashSecret(token))
 	return c, nil

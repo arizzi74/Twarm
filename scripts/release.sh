@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version="${VERSION:-dev}"
+ldflags="-s -w"
+if [[ -n "${VERSION:-}" ]]; then
+  ldflags+=" -X github.com/iaia/telegramgw/internal/buildinfo.Version=${VERSION}"
+fi
 build_dir=$(mktemp -d)
 trap 'rm -rf -- "$build_dir"' EXIT
 # Native helpers are built on each target host by the native build matrix.
@@ -25,11 +28,11 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
   target_os="${target%/*}"
   target_arch="${target#*/}"
   manager="codex-telegramgw-${target_os}-${target_arch}"
-  CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build -trimpath -ldflags "-s -w -X github.com/iaia/telegramgw/internal/buildinfo.Version=${version}" -o "dist/${manager}" ./cmd/codex-telegramgw
+  CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build -trimpath -ldflags "$ldflags" -o "dist/${manager}" ./cmd/codex-telegramgw
   for binary in codex-gateway codex-worker claude-worker codex-local; do
     if [[ "$binary" == codex-gateway && "$target_os" != linux ]]; then continue; fi
     artifact="${binary}-${target_os}-${target_arch}"
-    CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build -trimpath -ldflags "-s -w -X github.com/iaia/telegramgw/internal/buildinfo.Version=${version}" -o "dist/${artifact}" "./cmd/${binary}"
+    CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build -trimpath -ldflags "$ldflags" -o "dist/${artifact}" "./cmd/${binary}"
     "$build_dir/release-tool" package --root . --dist dist --binary "$binary" --os "$target_os" --arch "$target_arch"
   done
   "$build_dir/release-tool" package --root . --dist dist --binary codex-whisper --os "$target_os" --arch "$target_arch"

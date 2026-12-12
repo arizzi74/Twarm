@@ -10,12 +10,22 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/iaia/telegramgw/internal/audio"
+	"github.com/iaia/telegramgw/internal/registry"
 )
+
+func (s *Server) requireVoiceUser(w http.ResponseWriter, r *http.Request, mutate bool) (registry.AdminCredential, bool) {
+	credential, ok := s.requireUser(w, r, mutate)
+	if ok && !credential.Access.CanUseVoice {
+		forbidden(w)
+		return registry.AdminCredential{}, false
+	}
+	return credential, ok
+}
 
 func (s *Server) liveVoiceSettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		if _, ok := s.requireAuth(w, r, false); !ok {
+		if _, ok := s.requireVoiceUser(w, r, false); !ok {
 			return
 		}
 	case http.MethodPost:
@@ -72,7 +82,7 @@ func (s *Server) liveVoiceCall(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	credential, ok := s.requireAuth(w, r, true)
+	credential, ok := s.requireVoiceUser(w, r, true)
 	if !ok || !s.requireLiveVoice(w) {
 		return
 	}
@@ -85,6 +95,9 @@ func (s *Server) liveVoiceCall(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.SessionID == uuid.Nil || len(input.SDP) > 64<<10 || !strings.HasPrefix(input.SDP, "v=0") {
 		bad(w)
+		return
+	}
+	if !visibleSession(w, r, credential.Access, input.SessionID.String()) {
 		return
 	}
 	if !s.liveVoice.Settings().Enabled {
@@ -105,7 +118,7 @@ func (s *Server) liveVoiceCall(w http.ResponseWriter, r *http.Request) {
 		liveVoiceError(w, err)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	if _, ok := s.requireVoiceUser(w, r, false); !ok {
 		return
 	}
 	writeJSON(w, http.StatusCreated, call)
@@ -116,7 +129,7 @@ func (s *Server) liveVoiceCodingPrompt(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	credential, ok := s.requireAuth(w, r, true)
+	credential, ok := s.requireVoiceUser(w, r, true)
 	if !ok || !s.requireLiveVoice(w) {
 		return
 	}
@@ -131,7 +144,7 @@ func (s *Server) liveVoiceCodingPrompt(w http.ResponseWriter, r *http.Request) {
 		bad(w)
 		return
 	}
-	if !s.liveVoiceSessionAvailable(w, r, input.SessionID) {
+	if !visibleSession(w, r, credential.Access, input.SessionID.String()) || !s.liveVoiceSessionAvailable(w, r, input.SessionID) {
 		return
 	}
 	owner := sha256.Sum256(credential.UserHandle)
@@ -145,7 +158,7 @@ func (s *Server) liveVoiceCodingPrompt(w http.ResponseWriter, r *http.Request) {
 		liveVoiceError(w, err)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	if _, ok := s.requireVoiceUser(w, r, false); !ok {
 		return
 	}
 	if errors.Is(err, audio.ErrLiveLanguageUnclear) {

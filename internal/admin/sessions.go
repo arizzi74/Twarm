@@ -19,7 +19,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	credential, ok := s.requireAuth(w, r, false)
+	credential, ok := s.requireUser(w, r, false)
 	if !ok {
 		return
 	}
@@ -31,6 +31,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	}
 	ownerID := sha256.Sum256(info.UserHandle)
 	writeJSON(w, http.StatusOK, map[string]any{
+		"user":          credential.Access,
 		"owner_id":      base64.RawURLEncoding.EncodeToString(ownerID[:]),
 		"authenticated": true, "session_id": info.ID, "server_time": time.Now().UTC(),
 		"expires_at": info.ExpiresAt, "reauthenticated_at": info.ReauthenticatedAt,

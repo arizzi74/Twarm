@@ -177,6 +177,9 @@ func TestAdminBrowserSessionAccountScopeAndRevoke(t *testing.T) {
 	}
 	webPushTestRegister(t, s, token)
 	webPushTestRegister(t, s, otherToken)
+	if _, err := s.pool.Exec(ctx, `INSERT INTO admin_users(user_handle,name) VALUES($1,'another')`, []byte("different-account")); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = s.pool.Exec(ctx, `UPDATE admin_credentials SET user_handle=$1 WHERE credential_id=$2`, []byte("different-account"), second); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +231,10 @@ func TestAdminRenewalRequiresSameAccountAndCanChangePasskey(t *testing.T) {
 	old, first := webPushTestLogin(t, s)
 	_, second := webPushTestLogin(t, s)
 	sub := webPushTestRegister(t, s, old)
-	if _, err := s.pool.Exec(ctx, `UPDATE admin_credentials SET user_handle=$1 WHERE credential_id=$2`, []byte("another-account"), second); err != nil {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO admin_users(user_handle,name) VALUES($1,'another')`, []byte("different-account")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE admin_credentials SET user_handle=$1 WHERE credential_id=$2`, []byte("different-account"), second); err != nil {
 		t.Fatal(err)
 	}
 	c := adminLoginCeremony(t, s, old)

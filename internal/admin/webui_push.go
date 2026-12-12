@@ -35,7 +35,7 @@ func (s *Server) webuiPushConfig(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	if _, ok := s.requireUser(w, r, false); !ok {
 		return
 	}
 	keys, err := s.webPushKeys(r.Context())
@@ -66,7 +66,7 @@ func (s *Server) webuiPushSubscribe(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, true); !ok {
+	if _, ok := s.requireUser(w, r, true); !ok {
 		return
 	}
 	var in struct {
@@ -100,7 +100,7 @@ func (s *Server) webuiPushUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, true); !ok {
+	if _, ok := s.requireUser(w, r, true); !ok {
 		return
 	}
 	var in struct {

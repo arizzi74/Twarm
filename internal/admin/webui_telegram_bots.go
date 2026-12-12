@@ -21,21 +21,28 @@ func (s *Server) webuiTelegramBots(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, r.Method == http.MethodPost); !ok {
+	credential, ok := s.requireUser(w, r, r.Method == http.MethodPost)
+	if !ok {
+		return
+	}
+	if !credential.Access.CanBindTelegram {
+		forbidden(w)
 		return
 	}
 	var snapshot registry.WebUITelegramBotSnapshot
 	var err error
 	if r.Method == http.MethodGet {
-		snapshot, err = s.store.WebUITelegramBots(r.Context())
+		snapshot, err = s.store.WebUITelegramBotsFor(r.Context(), credential.Access)
 	} else {
 		session, botID, ok := decodeWebUITelegramBot(w, r)
 		if !ok {
 			return
 		}
-		snapshot, err = s.store.SetWebUITelegramBot(r.Context(), session, botID)
+		snapshot, err = s.store.SetWebUITelegramBotFor(r.Context(), credential.Access, session, botID)
 	}
 	switch {
+	case errors.Is(err, registry.ErrAdminSessionInvalid):
+		unauthorized(w)
 	case errors.Is(err, registry.ErrTelegramTarget):
 		http.Error(w, "Conversation is unavailable. Refresh the session list.", http.StatusNotFound)
 	case errors.Is(err, registry.ErrTelegramBotRecordNotFound):

@@ -134,7 +134,14 @@
     function consume(original) {
       if (prompt.value.trim() === original.trim()) { prompt.value = ''; ctx.saveDraft(); }
     }
+    function permitted(entry) {
+      if (state.user?.is_admin) return true;
+      if (['new', 'clear'].includes(entry.name)) return !!state.user?.can_create_sessions;
+      return entry.kind !== 'gateway' && !['permissions', 'approvals', 'usage', 'fork', 'rename', 'delete', 'archive', 'tgdeletesession',
+        'debug-config', 'hooks', 'apps', 'plugins', 'mcp'].includes(entry.name);
+    }
     function unavailable(entry) {
+      if (!permitted(entry)) return 'Your account does not have permission to use this command.';
       if (entry.name === 'tgrestartworker') return !state.authenticated ? 'Sign in to use commands.' : !state.selected ? 'Select a session first.' : '';
       if (entry.source === 'claude' && !ctx.isClaude?.()) return 'This command is available for Claude Code sessions.';
       if (ctx.isClaude?.()) {
@@ -168,6 +175,7 @@
     }
     function suggestions(query) {
       matches = catalog.search(query).filter(entry => {
+        if (!permitted(entry)) return false;
         if (!ctx.isClaude?.()) return entry.source !== 'claude';
         if (entry.source === 'gateway') return true;
         return ['model', 'effort', 'permissions', 'status', 'usage', 'rename', 'new', 'clear', 'resume', 'delete', 'agents', 'copy', 'export', 'raw', 'diff', 'pwd', 'title', 'statusline', 'theme', 'tui', 'help', 'quit', 'stop', 'compact', 'skill', 'skills'].includes(entry.name);
@@ -474,6 +482,7 @@
       }
       if (name === 'new' || name === 'clear') {
         consume(original);
+        if (!state.user?.is_admin) return ctx.openSessionCreation(state.selected.worker_id, args);
         return form('New session', [{ key: 'name', label: 'Session name', value: args, maxLength: 120 }, { key: 'cwd', label: 'Existing working directory on this worker', value: state.selected.cwd, maxLength: 4096 }], 'Create session', values => worker('new', JSON.stringify(values)));
       }
       if (name === 'rename' && !args) { consume(original); return form('/rename', [{ key: 'name', label: 'Session name', value: ctx.title(state.selected), maxLength: 120 }], 'Rename', values => worker('rename', values.name)); }
@@ -584,7 +593,7 @@
     panel.addEventListener('keydown', keydown);
     return { open, close, handle, changed, keydown, update,
       modelsChanged() { if (mode === 'reasoning' && !pending) execute('reasoning'); },
-      gatewayAllowed(value) { const parsed = catalog.parse(value); return state.authenticated && catalog.find(parsed?.name)?.kind === 'gateway'; },
+      gatewayAllowed(value) { const parsed = catalog.parse(value); return state.authenticated && state.user?.is_admin && catalog.find(parsed?.name)?.kind === 'gateway'; },
       get pending() { return pending; }, sessionChanged() { close(); pendingToken++; pending = false; ctx.cancelGatewayCommand(); } };
   } };
 })();

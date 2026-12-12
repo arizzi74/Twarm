@@ -2,9 +2,9 @@
 
 The administrator console is served at `/tgw/admin/` and, for navigation inside
 the installed Twarm app, `/tgw/webui/admin/`. Both use the same authentication and
-administrative APIs. Passkeys are available by
-default; an administrator can also enable username/password sign-in for both
-this console and the Codex Web UI. The gateway enables the console with
+administrative APIs. Each person signs in with a personal passkey.
+Administrators can also enable password sign-in for their own accounts.
+The gateway enables the console with
 the configured public origin and Telegram bot management.
 `PublicBaseURL` must be the gateway's exact public HTTPS origin, such as
 `https://gateway.example.com`. WebAuthn derives its relying-party ID from that
@@ -15,8 +15,8 @@ The `/tgw/admin/` console and `/tgw/api/v1/admin/` endpoints share that origin.
 Keep the origin configuration free of a path prefix so existing passkeys remain
 bound to the same hostname when URL routes change.
 
-Console sections start collapsed: Telegram bots, Audio, Sessions, Workers,
-Passkeys, Browser sessions and Password sign-in. Select a heading to expand or
+The Telegram bots, Audio, Sessions, Workers, Users, Passkeys, Browser sessions
+and Password sign-in sections start collapsed. Select a heading to expand or
 close its section. Refreshes preserve open sections and unsaved audio settings.
 
 Run `codex-gateway admin bootstrap` locally to create a bootstrap token. It is
@@ -25,12 +25,62 @@ atomically consumed when the first resident, user-verified passkey is saved.
 There is no open signup path. Password sign-in stays disabled until the
 administrator configures it after signing in.
 
+## Users
+
+Twarm 0.8.0 keeps the original account as **admin**. Its passkeys, optional
+password, open browser sessions and trusted-device deadlines survive the
+upgrade. The first administrator is protected. Administrators can edit other
+accounts, but cannot change their own role or disable themselves.
+
+1. Open **Operations console → Users → Add user**. Enter a unique name.
+2. Select **Administrator** for full management access, or **Regular user**
+   to choose the sessions and permissions described below.
+3. Choose **Create invitation** and verify your identity if prompted. Copy
+   the link and give it privately to the intended person. Anyone with the
+   link can claim that account until the link is used or expires in one hour.
+4. The recipient opens the link in a signed-out browser, selects **Create my
+   passkey**, then signs in with the new passkey. Regular users go to chat.
+   Administrators can open the operations console.
+
+The link appears once. Its secret is in the URL fragment and Twarm stores
+only its hash. Use **New invitation** to replace a lost or expired link for
+an unenrolled account. Issuing another link invalidates the previous one.
+Changing an account before enrollment cancels its pending link.
+
+### Regular users
+
+A new regular user starts with no shared sessions and all three optional
+permissions off. Select **All current and future sessions**, or use
+**Selected sessions only** and filter by session, worker or folder. Access
+includes existing conversation history, sending prompts, answering questions
+and approvals, and working with files. Users of the same session see the same
+conversation. Administrators manage session names, archival, deletion,
+restoration, worker settings, gateway settings and user accounts.
+
+| Optional permission | What it allows |
+| --- | --- |
+| Create sessions | Browse permitted workspace directories and create sessions on enabled workers. A creator with selected access automatically gets each new session they create. |
+| Use advanced voice mode | Start GPT Live calls when enabled by an administrator. Calls use the gateway’s configured OpenAI account. Session listing, switching and history stay within that user’s access. |
+| Bind Telegram bots | Attach, detach or move an existing bot between accessible sessions. A bot attached to a hidden session is unavailable. Telegram account and chat allowlists stay separate. |
+
+**Share only with people you trust to use the worker.** An agent runs with
+its existing system permissions. Session sharing controls what the gateway
+shows and routes. It cannot isolate files, credentials or commands accessible
+to that worker. Use separately restricted workers for different trust levels.
+Grant creation with care because it applies across enabled workers.
+
+Choose **Edit** to change access or **Disable account** to block sign-in.
+Saving ends that user’s browser logins, clears draft recovery copies and
+removes push subscriptions. Running coding tasks continue. Re-enabling the
+account allows a new sign-in using its existing passkey. Changing an
+administrator to a regular user removes their password sign-in.
+
 ## Optional username and password
 
 Sign in at `/tgw/admin/` and find **Password sign-in**. Enter a username, a
 password and its confirmation, then save. Both login screens will offer
-**Use password** alongside the passkey button. This is another way
-to access the same administrator account, rather than a separate user account.
+**Use password** alongside the passkey button. The password belongs to the administrator who set it.
+Each administrator manages their own password, passkeys and browser logins.
 
 Usernames contain 1–64 UTF-8 bytes after trimming surrounding whitespace and
 cannot contain control characters. Passwords contain 12–256 UTF-8 bytes;
@@ -58,16 +108,19 @@ The browser uses these endpoints:
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /tgw/api/v1/admin/passkeys/register/begin` | Begins bootstrap or an authenticated additional-passkey ceremony. |
+| `POST /tgw/api/v1/admin/passkeys/register/begin` | Begins bootstrap, one-use invitation enrollment or a signed-in administrator’s additional-passkey ceremony. |
 | `POST /tgw/api/v1/admin/passkeys/register/finish` | Verifies and persists a registration response. |
 | `POST /tgw/api/v1/admin/login/begin` / `finish` | Begins and completes a discoverable passkey login. Begin accepts optional `trust_device` and `device_name` preferences. |
 | `GET /tgw/api/v1/admin/login/options` | Reports whether password sign-in is enabled, without disclosing the username. |
 | `POST /tgw/api/v1/admin/login/password` | Verifies the configured username/password and creates or renews a browser session. |
 | `GET, PUT, DELETE /tgw/api/v1/admin/password` | Reads, configures or disables optional password access for an authenticated administrator. Writes require recent authentication. |
-| `GET /tgw/api/v1/admin/session` | Returns the current login's identity, authentication method, device ID/name, trust status, server time, expiry and last verification time. |
+| `GET /tgw/api/v1/admin/session` | Returns the current login's identity, role, permissions, authentication method, device ID/name, trust status, server time, expiry and last verification time. |
 | `GET /tgw/api/v1/admin/sessions` | Lists this account's active browser logins, device IDs/names, trust status, approximate browser labels, expiry and last-seen times. |
 | `DELETE /tgw/api/v1/admin/sessions/{id}` | Revokes one device login and its notification subscriptions; accepts its stable device ID or a current/previous session ID. |
 | `POST /tgw/api/v1/admin/sessions/revoke-all` | Signs out every browser belonging to the account. |
+| `GET, POST /tgw/api/v1/admin/users` | Lists accounts or creates an account with a one-use invitation. |
+| `PUT /tgw/api/v1/admin/users/{id}` | Changes a user’s settings and access using the last reviewed revision. |
+| `POST /tgw/api/v1/admin/users/{id}/invite` | Replaces a pending invitation using the last reviewed revision. |
 | `GET /tgw/api/v1/admin/dashboard` | Returns visible sessions and statistics, workers, runtimes, bot status, and pending counts. |
 | `GET /tgw/api/v1/admin/telegram-bots` | Lists connected bots and pending managed-bot requests without tokens or webhook secrets. |
 | `GET /tgw/api/v1/webui/telegram-bots` | Lists available bots by base display name and their private-chat session assignments, without credentials. |

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/iaia/telegramgw/internal/buildinfo"
 	"github.com/iaia/telegramgw/internal/codexadapter"
 )
 
@@ -30,6 +31,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return usage(stdout)
 	}
 	switch args[0] {
+	case "version", "--version":
+		_, err := fmt.Fprintln(stdout, buildinfo.Version)
+		return err
 	case "attach":
 		return attach(args[1:], stdout, stderr)
 	case "start":
@@ -45,6 +49,7 @@ func usage(out io.Writer) error {
 	_, err := fmt.Fprint(out, `Usage:
   codex-local attach --socket PATH [--latest | THREAD]
   codex-local start
+  codex-local version
 
 attach opens the local Codex TUI against an existing private Unix socket.
 --latest resumes the most recently updated session in the current directory,

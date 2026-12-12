@@ -139,6 +139,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/tgw/api/v1/admin/logout", s.logout)
 	s.mux.HandleFunc("/tgw/api/v1/admin/passkeys", s.passkeys)
 	s.mux.HandleFunc("/tgw/api/v1/admin/passkeys/", s.passkey)
+	s.mux.HandleFunc("GET /tgw/api/v1/admin/users", s.webUsers)
+	s.mux.HandleFunc("POST /tgw/api/v1/admin/users", s.webUsers)
+	s.mux.HandleFunc("PUT /tgw/api/v1/admin/users/{id}", s.webUsers)
+	s.mux.HandleFunc("POST /tgw/api/v1/admin/users/{id}/invite", s.webUsers)
 	s.mux.HandleFunc("/tgw/api/v1/admin/dashboard", s.dashboard)
 	s.mux.HandleFunc("/tgw/api/v1/admin/telegram-bots", s.telegramBotCollection)
 	s.mux.HandleFunc("/tgw/api/v1/admin/telegram-bots/managed", s.telegramManagedBotCreate)
@@ -223,40 +227,49 @@ func (s *Server) registrationBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		BootstrapToken string `json:"bootstrap_token"`
+		BootstrapToken  string `json:"bootstrap_token"`
+		InvitationToken string `json:"invitation_token"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	var handle []byte
-	bootstrap := in.BootstrapToken != ""
-	if bootstrap {
+	user := adminUser{name: "gateway-admin"}
+	switch {
+	case in.BootstrapToken != "" && in.InvitationToken != "":
+		bad(w)
+		return
+	case in.BootstrapToken != "":
 		if err := s.store.CheckAdminBootstrap(r.Context(), in.BootstrapToken); err != nil {
 			forbidden(w)
 			return
 		}
-		handle = make([]byte, 32)
-		if _, err := rand.Read(handle); err != nil {
+		user.handle = make([]byte, 32)
+		if _, err := rand.Read(user.handle); err != nil {
 			fail(w, err)
 			return
 		}
-	} else {
-		if _, ok := s.requireFreshAuth(w, r); !ok {
-			return
-		}
+	case in.InvitationToken != "":
 		var err error
-		handle, _, err = s.store.AdminUser(r.Context())
+		user.handle, user.name, err = s.store.WebInvitationAccount(r.Context(), in.InvitationToken)
 		if err != nil {
 			forbidden(w)
 			return
 		}
-	}
-	user := adminUser{handle: handle, name: "gateway-admin"}
-	if !bootstrap {
-		_, cs, err := s.store.AdminUser(r.Context())
-		if err == nil {
-			user.creds = decodeCredentials(cs)
+	default:
+		account, ok := s.requireFreshAuth(w, r)
+		if !ok {
+			return
 		}
+		user.handle = account.UserHandle
+		if account.Access.ID != 1 {
+			user.name = account.Access.Name
+		}
+		cs, err := s.store.UserPasskeys(r.Context(), account.Access.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		user.creds = decodeCredentials(cs)
 	}
 	creation, sd, err := s.webauthn.BeginRegistration(user, wa.WithRegistrationOrigin(s.origin), wa.WithAuthenticatorSelection(protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired}), wa.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired))
 	if err != nil {
@@ -264,7 +277,7 @@ func (s *Server) registrationBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := json.Marshal(sd)
-	c, err := s.store.NewAdminCeremony(r.Context(), "registration", handle, raw)
+	c, err := s.store.NewAdminCeremony(r.Context(), "registration", user.handle, raw)
 	if err != nil {
 		if errors.Is(err, registry.ErrAdminCeremonyLimit) {
 			tooManyRequests(w)
@@ -285,14 +298,19 @@ func (s *Server) registrationFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		CeremonyID     string          `json:"ceremony_id"`
-		BootstrapToken string          `json:"bootstrap_token"`
-		Credential     json.RawMessage `json:"credential"`
+		CeremonyID      string          `json:"ceremony_id"`
+		BootstrapToken  string          `json:"bootstrap_token"`
+		InvitationToken string          `json:"invitation_token"`
+		Credential      json.RawMessage `json:"credential"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.BootstrapToken == "" {
+	if in.BootstrapToken != "" && in.InvitationToken != "" {
+		bad(w)
+		return
+	}
+	if in.BootstrapToken == "" && in.InvitationToken == "" {
 		if _, ok := s.requireFreshAuth(w, r); !ok {
 			return
 		}
@@ -327,8 +345,15 @@ func (s *Server) registrationFinish(w http.ResponseWriter, r *http.Request) {
 	record := registry.AdminCredential{ID: credential.ID, UserHandle: c.UserHandle, CredentialJSON: raw}
 	if in.BootstrapToken != "" {
 		err = s.store.CompleteBootstrapCredential(r.Context(), id, binding, in.BootstrapToken, record)
+	} else if in.InvitationToken != "" {
+		err = s.store.CompleteWebInvitation(r.Context(), id, binding, in.InvitationToken, record)
 	} else {
-		if _, ok := s.requireFreshAuth(w, r); !ok {
+		account, ok := s.requireFreshAuth(w, r)
+		if !ok {
+			return
+		}
+		if !equal(account.UserHandle, c.UserHandle) {
+			forbidden(w)
 			return
 		}
 		err = s.store.CompleteAdminCredential(r.Context(), id, binding, record)
@@ -414,22 +439,12 @@ func (s *Server) loginFinish(w http.ResponseWriter, r *http.Request) {
 		forbidden(w)
 		return
 	}
-	handle, records, err := s.store.AdminUser(r.Context())
-	if err != nil {
-		forbidden(w)
-		return
-	}
-	user := adminUser{handle: handle, name: "gateway-admin", creds: decodeCredentials(records)}
 	_, credential, err := s.webauthn.FinishPasskeyLogin(func(rawID, userHandle []byte) (wa.User, error) {
-		if !equal(userHandle, handle) {
+		record, err := s.store.ActiveAdminCredential(r.Context(), rawID)
+		if err != nil || !equal(userHandle, record.UserHandle) {
 			return nil, errors.New("unknown passkey")
 		}
-		for _, r := range records {
-			if r.RevokedAt == nil && equal(rawID, r.ID) {
-				return user, nil
-			}
-		}
-		return nil, errors.New("unknown passkey")
+		return adminUser{handle: record.UserHandle, creds: decodeCredentials([]registry.AdminCredential{record})}, nil
 	}, sd, requestWithJSON(r, in.Credential))
 	if err != nil {
 		bad(w)
@@ -477,7 +492,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, true); !ok {
+	if _, ok := s.requireUser(w, r, true); !ok {
 		return
 	}
 	if c, err := r.Cookie(adminCookie); err == nil {
@@ -597,10 +612,11 @@ func (s *Server) passkeys(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	credential, ok := s.requireAuth(w, r, false)
+	if !ok {
 		return
 	}
-	items, err := s.store.AdminCredentials(r.Context())
+	items, err := s.store.UserPasskeys(r.Context(), credential.Access.ID)
 	if err != nil {
 		fail(w, err)
 		return
@@ -622,7 +638,8 @@ func (s *Server) passkey(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireFreshAuth(w, r); !ok {
+	credential, ok := s.requireFreshAuth(w, r)
+	if !ok {
 		return
 	}
 	id, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(r.URL.Path, "/tgw/api/v1/admin/passkeys/"))
@@ -630,7 +647,7 @@ func (s *Server) passkey(w http.ResponseWriter, r *http.Request) {
 		bad(w)
 		return
 	}
-	if err = s.store.RevokeAdminCredential(r.Context(), id); err != nil {
+	if err = s.store.RevokeUserPasskey(r.Context(), credential.Access.ID, id); err != nil {
 		if errors.Is(err, registry.ErrAdminCredentialGone) {
 			http.NotFound(w, r)
 		} else {
@@ -659,7 +676,19 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
+
+// Management routes require an administrator by default. User-facing routes
+// opt in to regular accounts and enforce their individual grants.
 func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request, mutate bool) (registry.AdminCredential, bool) {
+	credential, ok := s.requireUser(w, r, mutate)
+	if ok && !credential.Access.IsAdmin {
+		forbidden(w)
+		return registry.AdminCredential{}, false
+	}
+	return credential, ok
+}
+
+func (s *Server) requireUser(w http.ResponseWriter, r *http.Request, mutate bool) (registry.AdminCredential, bool) {
 	if mutate {
 		if !s.csrfOK(w, r) {
 			return registry.AdminCredential{}, false

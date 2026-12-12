@@ -21,6 +21,7 @@ func (s *Server) webuiRoutes() {
 	s.webuiPWARoutes()
 	s.webuiDraftRoutes()
 	for _, asset := range []struct{ name, contentType string }{
+		{"web-users.js", "application/javascript; charset=utf-8"},
 		{"session-auth.js", "application/javascript; charset=utf-8"},
 		{"session-auth.css", "text/css; charset=utf-8"},
 	} {
@@ -119,7 +120,8 @@ func (s *Server) webuiSessions(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	credential, ok := s.requireUser(w, r, false)
+	if !ok {
 		return
 	}
 	d, err := s.store.WebUIInventorySnapshot(r.Context())
@@ -127,6 +129,7 @@ func (s *Server) webuiSessions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	scopeWebUIInventory(&d, credential.Access)
 	s.redactDashboard(&d)
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": d.Sessions, "workers": d.Workers, "runtimes": d.Runtimes})
 }
@@ -141,7 +144,9 @@ func (s *Server) webuiConnect(w http.ResponseWriter, r *http.Request) {
 	if !s.sameOrigin(w, r) {
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	accessChanges := s.store.WebAccessChanges()
+	credential, ok := s.requireUser(w, r, false)
+	if !ok {
 		return
 	}
 	if s.webui == nil {
@@ -151,6 +156,9 @@ func (s *Server) webuiConnect(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(r.URL.Query().Get("session_id"))
 	if err != nil {
 		bad(w)
+		return
+	}
+	if !visibleSession(w, r, credential.Access, id.String()) {
 		return
 	}
 	d, err := s.store.WebUIInventorySnapshot(r.Context())
@@ -240,8 +248,8 @@ func (s *Server) webuiConnect(w http.ResponseWriter, r *http.Request) {
 	authenticated := func() bool {
 		checkCtx, done := context.WithTimeout(ctx, 5*time.Second)
 		defer done()
-		_, err := s.store.ValidateAdminSession(checkCtx, authCookie.Value)
-		return err == nil
+		current, err := s.store.ValidateAdminSession(checkCtx, authCookie.Value)
+		return err == nil && current.Access.AllowsSession(id.String())
 	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -260,6 +268,12 @@ func (s *Server) webuiConnect(w http.ResponseWriter, r *http.Request) {
 		case <-readyTimer.C:
 			if !ready {
 				failStream("Worker took too long to connect. Please try again.", websocket.StatusTryAgainLater)
+				return
+			}
+		case <-accessChanges:
+			accessChanges = s.store.WebAccessChanges()
+			if !authenticated() {
+				failStream("Your session expired. Sign in again.", websocket.StatusCode(4001))
 				return
 			}
 		case <-ticker.C:
@@ -285,6 +299,18 @@ func (s *Server) webuiConnect(w http.ResponseWriter, r *http.Request) {
 			if !authenticated() {
 				failStream("Your session expired. Sign in again.", websocket.StatusCode(4001))
 				return
+			}
+			if !credential.Access.IsAdmin {
+				if rpcID, allowed := regularWebUIRequest(body); !allowed {
+					if webUIUploadRPCID(rpcID) == "" {
+						failStream("Invalid request.", websocket.StatusPolicyViolation)
+						return
+					}
+					if !write(map[string]any{"id": rpcID, "error": map[string]any{"code": -32003, "message": "This command requires an administrator."}}) {
+						return
+					}
+					continue
+				}
 			}
 			if err := uploads.remember(body, uploadCWD); err != nil {
 				failStream("Too many pending file uploads. Reconnect before uploading another file.", websocket.StatusPolicyViolation)
@@ -319,6 +345,15 @@ func (s *Server) webuiConnect(w http.ResponseWriter, r *http.Request) {
 				// Include the in-flight write in the byte budget: a slow socket
 				// must not hold a large page outside the global queue limit.
 				defer stream.Consumed(frame)
+				select {
+				case <-accessChanges:
+					accessChanges = s.store.WebAccessChanges()
+					if !authenticated() {
+						failStream("Your session expired. Sign in again.", websocket.StatusCode(4001))
+						return false
+					}
+				default:
+				}
 				switch frame.Action {
 				case "ready":
 					ready = true

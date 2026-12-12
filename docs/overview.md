@@ -189,8 +189,8 @@ enrollment, and manual updates.
 
 ## Browser interface
 
-Open `/tgw/webui/` on your gateway's HTTPS address, sign in with your existing
-admin passkey, and choose a worker session. The interface uses Codex-inspired
+Open `/tgw/webui/` on your gateway's HTTPS address, sign in with your personal
+passkey, and choose a session available to your account. The interface uses Codex-inspired
 colors and formatting with responsive text, completed replies and live tool activity,
 question and approval prompts, and the selected provider's supported controls.
 Codex sessions use the worker's existing app-server, including model and reasoning
@@ -440,6 +440,9 @@ credential rotation, and revocation. It lists user sessions with prompt counts,
 token usage, activity and last messages, and shows the connected Telegram bot's
 identity and webhook status. Subagent sessions are excluded, as in `/tgsessions`.
 All console sections are collapsible and start closed.
+Open [Users](admin.md#users) to invite another administrator or a regular
+user. Choose shared sessions and grant session creation, GPT Live and
+Telegram bot binding independently.
 Each session and bot has a separate collapsed entry; bot headers keep their
 enable/disable and deletion controls visible. Managed-bot creation asks for a
 display name, generates a lowercase `_bot` username, and checks public Telegram
@@ -509,10 +512,16 @@ files. The pure-Go SQLite driver also works with `CGO_ENABLED=0`.
 ```sh
 go test ./...
 go test -race ./... -timeout=1800s
+# With Playwright and Chromium installed, exercise multi-user passkey login
+TWARM_BROWSER_TEST=1 go test -count=1 -run '^TestWebUsersBrowser$' ./internal/admin
 make lint
-make build VERSION=0.7.0
-make release VERSION=0.7.0
+make build
+make release VERSION=0.8.0
 ```
+
+Multi-user support starts at `v0.8.0`. Use successive patch releases on the
+`0.8.x` line and keep the default in `internal/buildinfo/version.go` in sync
+with each release tag. The gateway and both workers share that version.
 
 `bin/` contains local executables. `dist/` contains stripped `CGO_ENABLED=0`
 executables, release archives, and SHA-256 checksums for Linux amd64/arm64

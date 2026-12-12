@@ -1,6 +1,20 @@
-# Codex web interface
+# Twarm web interface
 
-Open `https://gateway.example.com/tgw/webui/` and sign in with the gateway's admin passkey, or with its username/password if password access has been enabled in the [administrator console](admin.md#optional-username-and-password). Select a worker/session in the sidebar. On a phone, use the menu button to open the session picker. **Settings → Open operations console** opens `/tgw/webui/admin/` within the installed app's existing scope, retaining its browser login. The same console is also available directly at `/tgw/admin/`.
+Open `https://gateway.example.com/tgw/webui/` and sign in with your passkey.
+On a phone, use the menu button to open the session picker. **Settings**
+shows your account name and role. Your administrator can [invite another user
+or change which sessions you can open](admin.md#users).
+
+Regular users see either all sessions or those shared with them. Access to
+session creation, GPT Live and Telegram bot binding is set separately.
+Only administrators can change gateway settings or rename, archive, restore
+or delete sessions. If an administrator changes your access, sign in again
+to see the updated list.
+
+Administrators can also use [password sign-in](admin.md#optional-username-and-password)
+if enabled for their account. **Settings → Open operations console** opens
+`/tgw/webui/admin/` within the installed app’s existing scope. The console
+is also available directly at `/tgw/admin/`.
 
 Installed apps and separate browsers can have different login cookies. Console
 and sign-in management links stay under `/tgw/webui/` so navigation can remain
@@ -10,7 +24,7 @@ scope and does not require reinstalling it. **Open Twarm** returns to the chat;
 can still ask for recent authentication. See Apple's explanation of
 [web-app scope and separate cookies](https://developer.apple.com/videos/play/wwdc2023/10120/).
 
-The sidebar reserves its space for sessions. **Settings** at the bottom opens a dialog with draft recovery, notification controls, and **Open operations console**. Close it with its close button, Escape, or a tap outside the dialog. On phones, opening Settings closes the session drawer and keeps the keyboard closed.
+The sidebar reserves its space for sessions. **Settings** at the bottom opens a dialog with draft recovery and notification controls. Administrators can also open the operations console. Close it with its close button, Escape, or a tap outside the dialog. On phones, opening Settings closes the session drawer and keeps the keyboard closed.
 
 **Log out**, directly below **Settings**, asks for confirmation before ending
 this browser or app's login, including any 30-day device trust. Confirming clears
@@ -19,7 +33,7 @@ Running sessions continue on their workers. **Cancel** or Escape leaves you
 signed in. **Disconnect** in the chat header only disconnects the selected
 conversation view; it does not log you out.
 
-Workers appear in the sidebar even before they have a session. Use **＋** beside
+With creation permission, workers appear in the sidebar even before they have a session. Use **＋** beside
 a worker's name to create its first session or another session on that worker.
 Click a worker's name or its arrow to collapse or expand its sessions. The worker
 heading and **＋** stay visible, and the browser remembers which workers you
@@ -207,7 +221,7 @@ check the conversation before submitting again.
 
 ## Conversation controls
 
-- The **Bind Telegram bot** dropdown sits at the right of **Connected · session name**. Each option shows the bot's base display name and its currently attached session, for example **EnkiCodex · Gym Tracker**; unassigned bots show `<no session>`. Session renames and bot moves refresh these labels through the live feed. Selecting a bot moves its private Telegram conversation to this session; selecting `<no bot>` disconnects the session's bot. Each session has one bot: choosing another bot here or through Telegram's **/tgsessions** disconnects the previous one. Changes appear in other open web views without reloading conversation history. Group and forum-topic selections remain independent.
+- With binding permission, the **Bind Telegram bot** dropdown sits at the right of **Connected · session name**. Each option shows the bot's base display name and its currently attached session, for example **EnkiCodex · Gym Tracker**; unassigned bots show `<no session>`. Session renames and bot moves refresh these labels through the live feed. Selecting a bot moves its private Telegram conversation to this session; selecting `<no bot>` disconnects the session's bot. Each session has one bot: choosing another bot here or through Telegram's **/tgsessions** disconnects the previous one. Changes appear in other open web views without reloading conversation history. Group and forum-topic selections remain independent.
 - Telegram questions and approvals go to the session's assigned bot by default. Enable **Broadcast session questions to all bots** in that bot's Admin configuration to notify all enabled bot chats. A session showing `<no bot>` always notifies all eligible bot chats. This preference changes Telegram notifications; questions remain available in the session's Web UI.
 - Search entries expand to show their full queries or page actions and any results supplied by Codex. Context compaction is a plain status line. Tool entries expand when they have a command, input, or result to display. Compaction loaded from a still-running turn uses a neutral label until a live event confirms its state.
 - An accepted **Steer** message shows **Message queued** above the input for four seconds. This temporary confirmation also applies to **/tgsteer** and disappears when the turn ends, the session changes or the viewer disconnects. It is not added to conversation history. Failed or unconfirmed sends do not display this confirmation.
@@ -387,7 +401,7 @@ the app is unnecessary. Open the sidebar (use **☰** on a phone) and select
 only the session list. Copy or send unsent text before reloading; running turns
 continue and a valid browser login remains active.
 
-The web UI uses the admin authentication boundary and therefore grants the same trusted operator access. HTTPS, secure session cookies, exact WebSocket Origin checks, selected-session authorization, and the worker's existing execution permissions apply. Message rendering builds DOM text nodes rather than accepting HTML. Remote image embeds are not fetched. HTTP, HTTPS, and mail links open normally. Links to worker project files open the download dialog described below; unsupported schemes remain text. Assets are served by the gateway; no third-party hosts are contacted. Mermaid's separate sandbox permits diagram styles without relaxing the application or admin console's content security policy.
+The gateway checks your account’s session access for live updates, direct links, questions, file transfers and notifications. HTTPS, secure session cookies, exact WebSocket Origin checks, selected-session authorization, and the worker's existing execution permissions apply. Message rendering builds DOM text nodes rather than accepting HTML. Remote image embeds are not fetched. HTTP, HTTPS, and mail links open normally. Links to worker project files open the download dialog described below; unsupported schemes remain text. Assets are served by the gateway; no third-party hosts are contacted. Mermaid's separate sandbox permits diagram styles without relaxing the application or admin console's content security policy.
 
 ## Uploading files
 

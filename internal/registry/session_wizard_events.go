@@ -100,6 +100,23 @@ func applySessionWizardEvent(ctx context.Context, tx *dbTx, workerID uuid.UUID, 
 			if err := upsertProtocolSession(ctx, tx, workerID, *target.runtimeID, target.sessionID, *result.Session, event.RuntimeGeneration); err != nil {
 				return true, err
 			}
+			if managedNew {
+				// The worker-confirmed session and its grant become visible together.
+				// A stale open user editor must not overwrite this new selection.
+				var creator int64
+				err := tx.QueryRow(ctx, `INSERT INTO web_user_sessions(user_id,session_id)
+ SELECT u.user_id,$2 FROM commands c JOIN admin_users u ON u.user_id=c.web_user_id
+ WHERE c.command_id=$1 AND c.source='webui' AND u.enabled AND u.can_create_sessions AND NOT u.is_admin AND NOT u.all_sessions
+ ON CONFLICT DO NOTHING RETURNING user_id`, id, result.Session.ID).Scan(&creator)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return true, err
+				}
+				if creator != 0 {
+					if _, err := tx.Exec(ctx, `UPDATE admin_users SET revision=revision+1 WHERE user_id=$1`, creator); err != nil {
+						return true, err
+					}
+				}
+			}
 		}
 	}
 	if botID == nil || userID == nil || chatID == nil {

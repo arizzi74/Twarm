@@ -38,31 +38,48 @@ func telegramOwnerPrivateBindingSQL(bot, binding string) string {
 
 func readWebUITelegramBots(ctx context.Context, db interface {
 	Query(context.Context, string, ...any) (*dbRows, error)
-}) (WebUITelegramBotSnapshot, error) {
+}, user WebAccess) (WebUITelegramBotSnapshot, error) {
+	if !user.CanBindTelegram {
+		return webUIBotSnapshot([]WebUITelegramBot{})
+	}
 	rows, err := db.Query(ctx, `SELECT bot.bot_id,COALESCE(`+telegramBotCreationNameSQL("bot")+`,
             names.original_display_name,bot.display_name),
-        COALESCE((SELECT binding.session_id FROM telegram_bindings binding
-            JOIN sessions session ON session.session_id=binding.session_id AND session.archived=0
-            JOIN workers worker ON worker.worker_id=session.worker_id AND worker.enabled=1
-            WHERE binding.bot_id=bot.bot_id AND `+telegramOwnerPrivateBindingSQL("bot", "binding")+`),'')
+        COALESCE(binding.session_id,''),worker.worker_id IS NOT NULL
         FROM telegram_bots bot LEFT JOIN telegram_bot_names names ON names.bot_id=bot.bot_id
+        LEFT JOIN telegram_bindings binding ON binding.bot_id=bot.bot_id AND `+telegramOwnerPrivateBindingSQL("bot", "binding")+`
+        LEFT JOIN sessions session ON session.session_id=binding.session_id AND session.archived=0
+        LEFT JOIN workers worker ON worker.worker_id=session.worker_id AND worker.enabled=1
         WHERE `+webUITelegramBotAvailableSQL+telegramChatAllowedSQL("bot.bot_id", "bot.owner_id")+`
         ORDER BY bot.bot_id LIMIT $1`, webUITelegramBotLimit)
 	if err != nil {
 		return WebUITelegramBotSnapshot{}, err
 	}
 	defer rows.Close()
-	snapshot := WebUITelegramBotSnapshot{Bots: make([]WebUITelegramBot, 0)}
+	bots := []WebUITelegramBot{}
 	for rows.Next() {
 		var bot WebUITelegramBot
-		if err := rows.Scan(&bot.ID, &bot.DisplayName, &bot.SessionID); err != nil {
+		var active bool
+		if err := rows.Scan(&bot.ID, &bot.DisplayName, &bot.SessionID, &active); err != nil {
 			return WebUITelegramBotSnapshot{}, err
 		}
-		snapshot.Bots = append(snapshot.Bots, bot)
+		// A stale selection on an archived or disabled worker must not be
+		// advertised as a free bot to someone who cannot move it.
+		if bot.SessionID != "" && !user.AllowsSession(bot.SessionID) {
+			continue
+		}
+		if !active {
+			bot.SessionID = ""
+		}
+		bots = append(bots, bot)
 	}
 	if err := rows.Err(); err != nil {
 		return WebUITelegramBotSnapshot{}, err
 	}
+	return webUIBotSnapshot(bots)
+}
+
+func webUIBotSnapshot(bots []WebUITelegramBot) (WebUITelegramBotSnapshot, error) {
+	snapshot := WebUITelegramBotSnapshot{Bots: bots}
 	encoded, err := json.Marshal(snapshot.Bots)
 	if err != nil {
 		return WebUITelegramBotSnapshot{}, err
@@ -75,7 +92,11 @@ func readWebUITelegramBots(ctx context.Context, db interface {
 // WebUITelegramBots returns bounded metadata for the chat selector. Offline
 // enabled workers remain selectable, matching Telegram's /tgsessions routing.
 func (s *Store) WebUITelegramBots(ctx context.Context) (WebUITelegramBotSnapshot, error) {
-	return readWebUITelegramBots(ctx, s.pool)
+	return s.WebUITelegramBotsFor(ctx, WebAccess{WebPermissions: WebPermissions{AllSessions: true, CanBindTelegram: true}})
+}
+
+func (s *Store) WebUITelegramBotsFor(ctx context.Context, user WebAccess) (WebUITelegramBotSnapshot, error) {
+	return readWebUITelegramBots(ctx, s.pool, user)
 }
 
 // SetWebUITelegramBot moves this bot's exact owner-private selection atomically,
@@ -85,7 +106,11 @@ func (s *Store) WebUITelegramBots(ctx context.Context) (WebUITelegramBotSnapshot
 // Unavailable sessions return ErrTelegramTarget; unavailable bots return
 // ErrTelegramBotRecordNotFound.
 func (s *Store) SetWebUITelegramBot(ctx context.Context, sessionID uuid.UUID, botID string) (WebUITelegramBotSnapshot, error) {
-	if sessionID == uuid.Nil {
+	return s.SetWebUITelegramBotFor(ctx, WebAccess{WebPermissions: WebPermissions{AllSessions: true, CanBindTelegram: true}}, sessionID, botID)
+}
+
+func (s *Store) SetWebUITelegramBotFor(ctx context.Context, user WebAccess, sessionID uuid.UUID, botID string) (WebUITelegramBotSnapshot, error) {
+	if sessionID == uuid.Nil || !user.CanBindTelegram || !user.AllowsSession(sessionID.String()) {
 		return WebUITelegramBotSnapshot{}, ErrTelegramTarget
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -93,6 +118,11 @@ func (s *Store) SetWebUITelegramBot(ctx context.Context, sessionID uuid.UUID, bo
 		return WebUITelegramBotSnapshot{}, err
 	}
 	defer tx.Rollback(ctx)
+	if user.ID != 0 {
+		if err := user.checkBrowser(ctx, tx); err != nil {
+			return WebUITelegramBotSnapshot{}, err
+		}
+	}
 	if _, err := sessionRoute(ctx, tx, sessionID); err != nil {
 		return WebUITelegramBotSnapshot{}, err
 	}
@@ -106,6 +136,18 @@ func (s *Store) SetWebUITelegramBot(ctx context.Context, sessionID uuid.UUID, bo
 		}
 		if err != nil {
 			return WebUITelegramBotSnapshot{}, err
+		}
+		// Check the source while holding the same transaction as the move.
+		// A bot may have been attached to a hidden conversation since listing.
+		if !user.AllSessions {
+			var source string
+			err := tx.QueryRow(ctx, `SELECT session_id FROM telegram_bindings WHERE bot_id=$1 AND user_id=$2 AND chat_id=$2 AND message_thread_id=0`, botID, owner).Scan(&source)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return WebUITelegramBotSnapshot{}, err
+			}
+			if source != "" && !user.AllowsSession(source) {
+				return WebUITelegramBotSnapshot{}, ErrTelegramBotRecordNotFound
+			}
 		}
 		in := IncomingUpdate{BotID: botID, UserID: owner, ChatID: owner}
 		if err := rememberTelegramContext(ctx, tx, in); err != nil {
@@ -148,7 +190,7 @@ func (s *Store) SetWebUITelegramBot(ctx context.Context, sessionID uuid.UUID, bo
 		}
 		changed = len(selections) > 0
 	}
-	snapshot, err := readWebUITelegramBots(ctx, tx)
+	snapshot, err := readWebUITelegramBots(ctx, tx, user)
 	if err != nil {
 		return WebUITelegramBotSnapshot{}, err
 	}

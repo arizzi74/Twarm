@@ -16,12 +16,16 @@ func (s *Server) webuiQuestionAnswers(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	credential, ok := s.requireUser(w, r, false)
+	if !ok {
 		return
 	}
 	query, err := urlParseQuestionQuery(r)
 	if err != nil {
 		bad(w)
+		return
+	}
+	if !visibleSession(w, r, credential.Access, query.String()) {
 		return
 	}
 	answers, err := s.store.WebUIQuestionAnswers(r.Context(), query)

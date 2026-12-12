@@ -365,9 +365,9 @@ a stopped partial installation resumes installation. These recovery files are
 removed after success. If the redemption response was lost before local saving,
 create a fresh URL and revoke the unused worker from the original attempt.
 
-If every admin passkey is lost, there is deliberately no self-service or
-password recovery route: a new bootstrap token cannot add a second owner once
-the singleton administrator record exists. Recover from a tested database
+The bootstrap token only enrolls the original administrator. Keep a spare
+passkey and consider [inviting another administrator](admin.md#users). If
+every administrator loses all sign-in methods, recover from a tested database
 backup or follow a separately approved incident procedure. Rotating a worker
 token fences its active connection, so update
 the worker token file and restart that worker promptly.

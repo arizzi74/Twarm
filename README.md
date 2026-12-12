@@ -4,7 +4,9 @@
 
 Control Codex and Claude Code sessions across machines from a responsive Web UI
 or Telegram. A Go gateway connects dedicated workers over authenticated outbound
-WSS; sessions keep running when a browser or gateway connection closes.
+WSS. Sessions keep running when a browser or gateway connection closes.
+[Invite users](docs/admin.md#users) and choose who can access each session,
+create sessions, use GPT Live or bind Telegram bots.
 
 ## Installation
 

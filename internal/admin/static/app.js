@@ -3,8 +3,17 @@
 const api = '/tgw/api/v1/admin';
 const $ = id => document.getElementById(id);
 const pageSize = 10;
+// Fragments stay out of request URLs and access logs. Remove the invitation
+// from history before fetching any authenticated data.
+let invitation = new URLSearchParams(location.hash.slice(1)).get('invite') || '';
+if (invitation) {
+  history.replaceState(null, '', location.pathname + location.search);
+  $('auth').hidden = true;
+  $('invitation').hidden = false;
+}
 let csrf = cookie('__Host-telegramgw-csrf');
 let authenticated = false;
+let consoleOwner = '';
 let loading = false;
 let reloadPending = false;
 let authEpoch = 0;
@@ -116,13 +125,14 @@ function serialize(credential) {
   if (credential.getClientExtensionResults) output.clientExtensionResults = credential.getClientExtensionResults();
   return output;
 }
-async function enroll(bootstrap = '') {
-  if (!bootstrap) await sessionAuth.ensureFresh();
-  msg('Preparing your passkey…');
-  const begin = await (bootstrap ? call : sensitiveCall)('/passkeys/register/begin', { method: 'POST', body: JSON.stringify({ bootstrap_token: bootstrap }) });
+async function enroll(bootstrap = '', invite = '') {
+  const personal = !bootstrap && !invite;
+  if (personal) await sessionAuth.ensureFresh();
+  const proof = invite ? { invitation_token: invite } : { bootstrap_token: bootstrap };
+  const begin = await (personal ? sensitiveCall : call)('/passkeys/register/begin', { method: 'POST', body: JSON.stringify(proof) });
   const credential = await navigator.credentials.create({ publicKey: publicOptions(begin) });
   if (!credential) throw new Error('Passkey creation was cancelled.');
-  await call('/passkeys/register/finish', { method: 'POST', body: JSON.stringify({ ceremony_id: begin.ceremony_id, bootstrap_token: bootstrap, credential: serialize(credential) }) });
+  await call('/passkeys/register/finish', { method: 'POST', body: JSON.stringify({ ceremony_id: begin.ceremony_id, ...proof, credential: serialize(credential) }) });
   $('bootstrap-token').value = '';
   msg('Passkey saved. You can now sign in.');
 }
@@ -196,10 +206,12 @@ function showError(error) {
 function lockConsole(reason) {
   authEpoch++;
   authenticated = false;
+  consoleOwner = '';
   dashboard = null;
   expandedSessions.clear();
   expandedSessionDetails.clear();
   reloadPending = false;
+  webUsers.reset();
   closeWorkerEnrollment();
   closeWorkerRuntimeSettings();
   resetTelegramBots();
@@ -1496,6 +1508,7 @@ async function load(includeKeys = true) {
     renderSessionFilters();
     renderSessions();
     renderWorkers(data.workers || []);
+    webUsers.refresh();
     $('last-refreshed').textContent = 'Updated ' + new Date().toLocaleTimeString() + ' · Refreshes every 15s';
     if (includeKeys) {
       const keys = await call('/passkeys');
@@ -1695,6 +1708,26 @@ $('audio-discard').addEventListener('click', () => {
   audioError = '';
   renderAudio();
 });
+const webUsers = window.TwarmWebUsers({ $, el, button, call, sensitiveCall, sessions: visibleSessions, sessionName,
+  signedIn: () => authenticated && !rotationPending, expire: () => sessionAuth.expire('expired') });
+$('invitation-accept').addEventListener('click', async () => {
+  if (!invitation || sessionAuth.snapshot()) return;
+  $('invitation-accept').disabled = true;
+  $('invitation-message').textContent = 'Preparing your passkey…';
+  try {
+    await enroll('', invitation);
+    invitation = '';
+    $('invitation').hidden = true;
+    $('auth').hidden = false;
+    $('auth').querySelector('details').hidden = true;
+    $('auth-description').textContent = 'Sign in with the passkey you just created.';
+    $('login').focus();
+  } catch (error) {
+    $('invitation-message').textContent = error.status === 403 ? 'This link is invalid, expired or already used. Try signing in or ask an administrator for a new invitation.' :
+      error.name === 'NotAllowedError' ? 'Passkey creation was cancelled. Try again when ready.' : error.message;
+    $('invitation-accept').disabled = false;
+  }
+});
 $('enroll').addEventListener('click', () => enroll($('bootstrap-token').value).catch(error => msg(error.message)));
 $('add-passkey').addEventListener('click', () => perform(async () => { await enroll(); await load(); }));
 $('worker-runtime-close').addEventListener('click', closeWorkerRuntimeSettings);
@@ -1768,12 +1801,28 @@ sessionAuth = window.CodexSessionAuth.create({
   onBeforeRotate: () => {
     authEpoch++; rotationPending = true;
     $('console').inert = true; $('logout').disabled = true;
-    $('worker-enrollment').inert = true; $('worker-runtime-dialog').inert = true;
+    $('user-dialog').inert = true; $('worker-enrollment').inert = true; $('worker-runtime-dialog').inert = true;
     $('bot-token-dialog').inert = true; $('bot-create-dialog').inert = true; $('bot-remove-dialog').inert = true; $('bot-request-dialog').inert = true;
   },
   onAuthenticated: async session => {
+    if (consoleOwner && consoleOwner !== session.owner_id) lockConsole('signed-out');
+    consoleOwner = session.owner_id;
+    if (invitation) {
+      invitation = '';
+      $('invitation-help').textContent = 'This browser is already signed in. To accept an invitation for a different account, open the original link in a private window or sign out first.';
+      $('invitation-accept').hidden = true;
+      $('invitation-message').textContent = '';
+      $('auth').hidden = true;
+      $('logout').hidden = false;
+      return;
+    }
+    if (session.user?.is_admin === false) {
+      lockConsole('signed-out');
+      location.replace(returnToWebUI || '/tgw/webui/');
+      return;
+    }
     rotationPending = false; $('console').inert = false; $('logout').disabled = false;
-    $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false;
+    $('user-dialog').inert = false; $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false;
     $('bot-token-dialog').inert = false; $('bot-create-dialog').inert = false; $('bot-remove-dialog').inert = false; $('bot-request-dialog').inert = false;
     loginTrust.reset(); currentDeviceTrust.reset(session.device_name || '');
     authEpoch++; authenticated = true; renderCurrentDevice(session); await load();
@@ -1791,17 +1840,21 @@ sessionAuth = window.CodexSessionAuth.create({
         if (value) return load();
       }).catch(showError).finally(() => {
         rotationPending = false; $('console').inert = false; $('logout').disabled = false;
-        $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false;
+        $('user-dialog').inert = false; $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false;
         $('bot-token-dialog').inert = false; $('bot-create-dialog').inert = false; $('bot-remove-dialog').inert = false; $('bot-request-dialog').inert = false;
       });
     }
   },
   onOptions: options => {
     $('password-login').hidden = !options.password;
-    $('auth-title').textContent = options.password ? 'Twarm Gateway access' : 'Passkey access';
-    $('auth-description').textContent = options.password ? 'Use a personal passkey or your Twarm Gateway password to administer Twarm Gateway.' : 'Use a personal passkey to administer Twarm Gateway.';
+    $('auth-description').textContent = options.password ? 'Use your personal passkey or administrator password to continue.' : 'Use your personal passkey to continue.';
   },
   onVerified: renderCurrentDevice,
   onStatus: value => { msg(value); $('current-device-message').textContent = authenticated ? value : ''; },
 });
-sessionAuth.verify('initial').catch(error => { if (error.status !== 401) msg(error.message); });
+sessionAuth.verify('initial').then(value => {
+  if (invitation && !value) $('invitation-accept').disabled = false;
+}).catch(error => {
+  if (invitation) $('invitation-message').textContent = 'Could not check sign-in. Reopen the original invitation and try again.';
+  else if (error.status !== 401) msg(error.message);
+});

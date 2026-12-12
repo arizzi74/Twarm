@@ -8,6 +8,22 @@
   // iPad can identify as a Mac, and browser tabs need no additional clearance.
   document.documentElement.classList.toggle('ios-home-screen', navigator.standalone === true && navigator.maxTouchPoints > 0);
   const state = { sessions: [], workers: [], runtimes: [], selected: null, socket: null, generation: 0, authGeneration: 0, sequence: 0, pending: new Map(), drafts: new Map(), positions: new Map(), items: new Map(), questions: new Map(), models: [], turn: null, connected: false, stopped: false, attempts: 0, timer: null, loading: false, cursor: null, queuedEvents: [], submitting: false, renderTimer: null, authenticated: false, refreshing: false, refreshTimer: null };
+  // Older single-user gateways only issued administrator sessions.
+  const legacyAdmin = { is_admin: true, can_create_sessions: true, can_use_voice: true, can_bind_telegram: true };
+  let accountOwner = '';
+  function applyAccess(user) {
+    state.user = user || {};
+    const access = state.user;
+    $('signed-in-user').hidden = !access.name;
+    $('signed-in-user').textContent = access.name ? access.name + (access.is_admin ? ' · Administrator' : ' · Regular user') : '';
+    document.querySelector('.settings-console').hidden = !access.is_admin;
+    $('live-voice-settings-title').closest('section').hidden = !access.is_admin;
+    $('telegram-bot').closest('.telegram-bot-binding').hidden = !access.can_bind_telegram;
+    $('new-session-mode-restore').parentElement.hidden = !access.is_admin;
+    $('start-live-voice').hidden = !access.can_use_voice;
+    if (!access.can_use_voice) voiceUI?.reset();
+  }
+  state.user = {};
   let commandUI = null, notificationUI = null, voiceUI = null, sessionAuth = null, rawView = false, gatewayCommandAbort = null;
   let authRestore = null, restoringPosition = false, uncertainSend = false;
   let draftRecovery = null, recoveredDrafts = null, draftSaveTimer = null, draftDirty = false;
@@ -479,7 +495,7 @@
   function connection(kind, text) { $('connection').dataset.state = kind; $('connection-text').textContent = text; $('reconnect').textContent = 'Reconnect'; $('reconnect').hidden = !state.selected || !['disconnected', 'error'].includes(kind); renderTelegramBots(); }
   function telegramBotContextAvailable() {
     const session = state.selected;
-    return state.authenticated && !authRotationPending && !!session && !session.archived && !session.deleted &&
+    return state.user.can_bind_telegram && state.authenticated && !authRotationPending && !!session && !session.archived && !session.deleted &&
       state.sessions.some(row => row.session_id === session.session_id && !row.archived && !row.deleted);
   }
   function telegramBotStatus(text = '') {
@@ -532,7 +548,7 @@
     telegramBotStatus(); renderTelegramBots();
   }
   async function refreshTelegramBots() {
-    if (!state.authenticated || authRotationPending) return;
+    if (!state.user.can_bind_telegram || !state.authenticated || authRotationPending) return;
     if (telegramBots.read) { telegramBots.readAgain = true; return; }
     telegramBots.readAgain = false;
     const operation = { controller: new AbortController(), authGeneration: state.authGeneration, epoch: telegramBots.epoch };
@@ -606,7 +622,8 @@
     showSessions(false);
     const dialog = $('settings-dialog');
     if (!dialog.open) dialog.showModal();
-    voiceUI?.openSettings();
+    if (state.user.is_admin) voiceUI?.openSettings();
+    else if (state.user.can_use_voice) voiceUI?.loadSettings();
     $('open-settings').setAttribute('aria-expanded', 'true');
     $('close-settings').focus({ preventScroll: true });
   }
@@ -1010,7 +1027,7 @@
     document.querySelector('label[for="prompt"]').textContent = 'Message ' + agentLabel();
     const claude = isClaude();
     document.querySelector('.model-controls').hidden = false;
-    for (const id of ['model', 'effort', 'permissions']) $(id).disabled = !available || (id === 'permissions' && !!state.turn);
+    for (const id of ['model', 'effort', 'permissions']) $(id).disabled = !available || (id === 'permissions' && (!state.user.is_admin || !!state.turn));
     $('session-status').classList.toggle('claude-status', claude);
     $('claude-spend').hidden = !claude;
     renderNotice();
@@ -1020,6 +1037,7 @@
     $('stop').disabled = !available;
     $('attach-image').disabled = !state.selected || state.submitting || (!!attachment && !voiceUI?.enabled());
     $('upload-file').disabled = $('upload-photo').disabled = $('capture-photo').disabled = !!attachment;
+    $('start-live-voice').hidden = !state.user.can_use_voice || (!state.user.is_admin && !voiceUI?.enabled());
     $('start-live-voice').disabled = !!voiceUI?.active();
     $('remove-file').disabled = state.submitting;
     $('remove-image').disabled = state.submitting;
@@ -1199,7 +1217,7 @@
   }
   function expire() { if (sessionAuth) sessionAuth.expire('expired'); else lockAuthentication('expired'); }
   function lockAuthentication(reason) {
-    voiceUI?.reset();
+    applyAccess(null);
     captureAuthPosition();
     if (['logout', 'revoked'].includes(reason)) {
       authRestore = null; uncertainSend = false; uncertainDrafts.clear();
@@ -1349,7 +1367,8 @@
       icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('fill', 'none'); icon.setAttribute('stroke', 'currentColor'); icon.setAttribute('stroke-width', '1.6'); icon.setAttribute('aria-hidden', 'true');
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', 'M12 4v16M4 12h16'); icon.append(path); create.append(icon);
       create.addEventListener('click', () => openSessionCreation(worker.ID));
-      heading.append(toggle, create);
+      heading.append(toggle);
+      if (state.user.can_create_sessions) heading.append(create);
       group.append(heading, body); list.append(group);
       if (!values.length) body.append(node('p', 'session-group-empty', query ? 'No matching sessions.' : 'No sessions yet.'));
       let previousRuntime = '';
@@ -1374,11 +1393,20 @@
         icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('fill', 'none'); icon.setAttribute('stroke', 'currentColor'); icon.setAttribute('stroke-width', '1.6'); icon.setAttribute('aria-hidden', 'true');
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', 'm15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15l-1 6z'); icon.append(path); remove.append(icon);
         remove.addEventListener('click', () => openSessionEditor(session));
-        row.append(button, remove); body.append(row);
+        row.append(button);
+        if (state.user.is_admin) row.append(remove);
+        body.append(row);
       }
     }
     if (focusedWorker) [...list.querySelectorAll('[data-toggle-worker-id]')].find(button => button.dataset.toggleWorkerId === focusedWorker)?.focus({ preventScroll: true });
-    $('sessions-status').textContent = sessions.length ? sessions.length + (sessions.length === 1 ? ' session' : ' sessions') : query ? 'No matching sessions.' : workers.size ? 'Use + beside a worker to create a session.' : 'No workers enrolled.';
+    const canCreate = state.user.can_create_sessions;
+    const none = canCreate ? workers.size ? 'Use + beside a worker to create a session.' : 'No workers enrolled.' : 'No sessions available.';
+    $('sessions-status').textContent = sessions.length ? sessions.length + (sessions.length === 1 ? ' session' : ' sessions') : query ? 'No matching sessions.' : none;
+    const waiting = !canCreate && !state.sessions.length;
+    $('empty').querySelector('h2').textContent = waiting ? 'No sessions shared yet.' : 'Pick up where you left off.';
+    $('empty').querySelector('p').textContent = waiting ? 'Ask an administrator to share a session with you.' :
+      (canCreate ? 'Select a session, or use + beside a worker to create one.' : 'Select a shared session.') + ' Your conversation and running work stay on its worker when you disconnect.';
+    $('empty-sessions').hidden = waiting;
     updateSessionIndicators();
     renderTelegramBots();
     if ($('new-session-dialog').open) renderSessionCreation();
@@ -1414,7 +1442,8 @@
   function creationMessage(message = '', error = false) {
     $('new-session-message').textContent = message; $('new-session-message').hidden = !message; $('new-session-message').dataset.error = String(error);
   }
-  function openSessionCreation(workerID) {
+  function openSessionCreation(workerID, initialName = '') {
+    if (!state.user.can_create_sessions) return;
     const worker = state.workers.find(value => value.ID === workerID);
     if (workerCreationUnavailable(worker) && sessionFeatureUnavailable(worker, 'SupportsSessionArchives', 'restore archived projects') && !sessionCreations.has(workerID) && !operationLocked(sessionOperationFor('restore', workerID))) return;
     blurEditable(); commandUI?.sessionChanged();
@@ -1426,7 +1455,7 @@
     const creation = sessionCreations.get(workerID);
     const restoration = sessionOperationFor('restore', workerID);
     $('new-session-runtime').value = creation?.runtimeID || (operationLocked(restoration) ? restoration.runtimeID : '') || runtimes.find(runtime => runtime.state === 'running')?.runtime_id || '';
-    $('new-session-name').value = creation?.name || ''; $('new-session-cwd').value = creation?.cwd || newSessionProjectRoot();
+    $('new-session-name').value = creation?.name || initialName; $('new-session-cwd').value = creation?.cwd || newSessionProjectRoot();
     newSessionPathEdited = !!creation;
     $('new-session-runtime-field').hidden = runtimes.length < 2;
     document.querySelector('label[for="new-session-runtime"]').textContent = (worker?.AgentKind === 'claude' ? 'Claude Code' : 'Codex') + ' runtime';
@@ -3639,7 +3668,7 @@
   }
   commandUI = window.CodexCommandUI.create({
     isClaude, agentLabel, deletionUnavailable: sessionDeletionUnavailable, deletionDescription: sessionDeletionDescription,
-    state, rpc, title, notice, queuedSteer, saveDraft, updateControls, showSessions, renderSessions, renderQuestions, selectSession, refreshSessions,
+    state, rpc, title, notice, queuedSteer, saveDraft, updateControls, showSessions, renderSessions, renderQuestions, selectSession, refreshSessions, openSessionCreation,
     currentModel, currentEffort, reasoningOptions, settingsCheckpoint,
     cancelGatewayCommand: () => gatewayCommandAbort?.abort(),
     composerHidden: () => $('composer').hidden, gatewayCommand, applyResult: applyCommandResult, disconnect,
@@ -3710,7 +3739,7 @@
     if (newSessionMode === 'restore') loadSessionArchives();
   });
   for (const mode of ['create', 'restore']) $('new-session-mode-' + mode).addEventListener('click', () => {
-    if ($('new-session-mode-' + mode).disabled) return;
+    if (!state.user.is_admin || $('new-session-mode-' + mode).disabled) return;
     cancelWorkspaceBrowse(); newSessionMode = mode; creationMessage(); renderSessionCreation();
     if (mode === 'restore') loadSessionArchives();
   });
@@ -3793,7 +3822,7 @@
   $('capture-photo').addEventListener('click', () => chooseAttachment(true, true));
   $('start-live-voice').addEventListener('click', () => {
     closeAddMenu(true);
-    voiceUI?.start();
+    if (state.user.can_use_voice) voiceUI?.start();
   });
   document.addEventListener('pointerdown', event => {
     if (!event.target.closest('.composer-add')) closeAddMenu();
@@ -3970,6 +3999,9 @@
     onStatus: text => { $('auth-status').textContent = text; },
     onWarning: warning => { if (warning) flushRecoveryDrafts(); },
     onAuthenticated: async (authenticatedSession) => {
+      if (accountOwner && accountOwner !== authenticatedSession.owner_id) lockAuthentication('revoked');
+      accountOwner = authenticatedSession.owner_id;
+      applyAccess(authenticatedSession.user || legacyAdmin);
       loginTrust.reset();
       authRotationPending = false;
       if (logoutPending && logoutPending.sessionID !== authenticatedSession?.session_id) {
@@ -3986,9 +4018,10 @@
       resetInventory();
       closeSocket(); closeActivity();
       state.authenticated = true; state.stopped = false;
-      voiceUI?.loadSettings();
+      if (state.user.can_use_voice) voiceUI?.loadSettings();
       renderLogout();
-      recoverSessionOperations(authenticatedSession?.owner_id || '');
+      if (state.user.is_admin) recoverSessionOperations(authenticatedSession?.owner_id || '');
+      else pauseSessionOperations(true);
       resumeSessionCreationRequests();
       $('auth').hidden = true;
       // selectSession performs a fresh native bootstrap with the new login.

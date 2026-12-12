@@ -20,9 +20,11 @@ const webPushEligible = ` FROM webpush_deliveries d
     JOIN webpush_subscriptions p ON p.subscription_id=d.subscription_id
     JOIN admin_credentials c ON c.credential_id=p.credential_id
     JOIN admin_sessions a ON a.session_id=p.admin_session_id
+    JOIN admin_users u ON u.user_handle=c.user_handle AND u.enabled
     JOIN sessions s ON s.session_id=d.session_id
     JOIN workers w ON w.worker_id=s.worker_id
     WHERE c.revoked_at IS NULL AND a.revoked_at IS NULL AND w.enabled=TRUE
+      AND (u.is_admin OR u.all_sessions OR EXISTS(SELECT 1 FROM web_user_sessions g WHERE g.user_id=u.user_id AND g.session_id=d.session_id))
       AND s.archived=FALSE AND COALESCE(json_extract(s.metadata,'$.deleted'),0)=0`
 
 func enqueueWebPushDeliveries(ctx context.Context, tx *dbTx, event protocol.Event, target eventTarget) (bool, error) {
@@ -60,8 +62,10 @@ func enqueueWebPushDeliveries(ctx context.Context, tx *dbTx, event protocol.Even
 	}
 	rows, err := tx.Query(ctx, `SELECT p.subscription_id FROM webpush_subscriptions p
         JOIN admin_credentials c ON c.credential_id=p.credential_id JOIN admin_sessions a ON a.session_id=p.admin_session_id
+        JOIN admin_users u ON u.user_handle=c.user_handle AND u.enabled
         WHERE c.revoked_at IS NULL AND a.revoked_at IS NULL AND p.created_at<=$1
-        ORDER BY p.subscription_id LIMIT $2`, event.OccurredAt, 8192-total)
+        AND (u.is_admin OR u.all_sessions OR EXISTS(SELECT 1 FROM web_user_sessions g WHERE g.user_id=u.user_id AND g.session_id=$3))
+        ORDER BY p.subscription_id LIMIT $2`, event.OccurredAt, 8192-total, *target.sessionID)
 	if err != nil {
 		return false, err
 	}

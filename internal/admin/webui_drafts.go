@@ -19,7 +19,7 @@ func (s *Server) webuiDraft(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, r.Method != http.MethodGet); !ok {
+	if _, ok := s.requireUser(w, r, r.Method != http.MethodGet); !ok {
 		return
 	}
 	part := strings.TrimPrefix(r.URL.Path, "/tgw/api/v1/webui/drafts/")

@@ -143,9 +143,9 @@ func TestWebUIStreamRoundTripDisconnectAndRevocation(t *testing.T) {
 	body, _ := json.Marshal(session)
 	workerSend("worker_event", protocol.Event{Seq: 1, ID: uuid.NewString(), WorkerID: workerID.String(), RuntimeID: runtimeID.String(), RuntimeGeneration: 1, SessionID: sessionID.String(), Kind: "session_discovered", OccurredAt: time.Now().UTC(), Data: body})
 	workerRead("event_ack")
-	dialBrowser := func() (*websocket.Conn, string) {
+	dialBrowser := func(token string) (*websocket.Conn, string) {
 		t.Helper()
-		browser, _, err := websocket.Dial(ctx, base+"/tgw/api/v1/webui/connect?session_id="+sessionID.String(), &websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{"Origin": []string{origin}, "Cookie": []string{adminCookie + "=" + adminToken}}})
+		browser, _, err := websocket.Dial(ctx, base+"/tgw/api/v1/webui/connect?session_id="+sessionID.String(), &websocket.DialOptions{HTTPClient: client, HTTPHeader: http.Header{"Origin": []string{origin}, "Cookie": []string{adminCookie + "=" + token}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func TestWebUIStreamRoundTripDisconnectAndRevocation(t *testing.T) {
 		}
 		return browser, frame.ID
 	}
-	browser, id := dialBrowser()
+	browser, id := dialBrowser(adminToken)
 	defer browser.CloseNow()
 	input := `{"id":9007199254740993,"method":"thread/read","params":{"includeTurns":false}}`
 	if err := browser.Write(ctx, websocket.MessageText, []byte(input)); err != nil {
@@ -181,8 +181,45 @@ func TestWebUIStreamRoundTripDisconnectAndRevocation(t *testing.T) {
 	if frame.Action != "close" || frame.ID != id {
 		t.Fatalf("browser must detach only: %+v", frame)
 	}
+	// A regular member can read an assigned thread. Privileged commands
+	// must be rejected before relaying, even on a previously open socket.
+	_, token, memberID := invitedBrowser(t, console, adminToken, registry.WebUserSettings{Name: "Member", SessionIDs: []string{sessionID.String()}})
+	member, streamID := dialBrowser(token)
+	defer member.CloseNow()
+	if err := member.Write(ctx, websocket.MessageText, []byte(`{"id":7,"method":"gateway/command","params":{"name":"fork"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, response, err = member.Read(ctx)
+	if err != nil || !strings.Contains(string(response), `"code":-32003`) || !strings.Contains(string(response), `"id":7`) {
+		t.Fatalf("privileged command response: %s %v", response, err)
+	}
+	if err := member.Write(ctx, websocket.MessageText, []byte(input)); err != nil {
+		t.Fatal(err)
+	}
+	frame, _ = protocol.Payload[protocol.WebUIFrame](workerRead("webui"))
+	if frame.Action != "input" || string(frame.Data) != input || frame.ID != streamID {
+		t.Fatalf("wrong member input: %+v", frame)
+	}
+	users, err := store.WebUsers(ctx)
+	if err != nil || len(users) != 2 || users[1].ID != memberID {
+		t.Fatalf("unexpected users: %v", err)
+	}
+	change := users[1].WebUserSettings
+	change.SessionIDs = nil
+	if err := store.UpdateWebUser(ctx, adminToken, memberID, change); err != nil {
+		t.Fatal(err)
+	}
+	_, response, err = member.Read(ctx)
+	if err != nil || !strings.Contains(string(response), "session expired") {
+		t.Fatalf("member lost access: %s %v", response, err)
+	}
+	_, _, _ = member.Read(ctx)
+	frame, _ = protocol.Payload[protocol.WebUIFrame](workerRead("webui"))
+	if frame.Action != "close" || frame.ID != streamID {
+		t.Fatalf("removed access did not detach relay: %+v", frame)
+	}
 	// Reconnect creates a fresh relay and cannot replay the previous request.
-	browser, id = dialBrowser()
+	browser, id = dialBrowser(adminToken)
 	defer browser.CloseNow()
 	if err := store.RevokeAdminSession(ctx, adminToken); err != nil {
 		t.Fatal(err)

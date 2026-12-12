@@ -23,7 +23,8 @@ func (s *Server) webuiActivity(w http.ResponseWriter, r *http.Request) {
 	if !s.sameOrigin(w, r) {
 		return
 	}
-	if _, ok := s.requireAuth(w, r, false); !ok {
+	actor, ok := s.requireUser(w, r, false)
+	if !ok {
 		return
 	}
 	version := r.URL.Query().Get("v")
@@ -64,11 +65,13 @@ func (s *Server) webuiActivity(w http.ResponseWriter, r *http.Request) {
 	authenticated := func() bool {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if _, err := s.store.ValidateAdminSession(checkCtx, credential.Value); err != nil {
+		current, err := s.store.ValidateAdminSession(checkCtx, credential.Value)
+		if err != nil {
 			write(map[string]string{"type": "error", "message": "Your session expired. Sign in again."})
 			_ = conn.Close(websocket.StatusCode(4001), "Sign in required")
 			return false
 		}
+		actor = current
 		return true
 	}
 	sequence, revision := uint64(0), uint64(0)
@@ -77,12 +80,21 @@ func (s *Server) webuiActivity(w http.ResponseWriter, r *http.Request) {
 	readTelegramBots := func() (registry.WebUITelegramBotSnapshot, error) {
 		readCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
-		return s.store.WebUITelegramBots(readCtx)
+		return s.store.WebUITelegramBotsFor(readCtx, actor.Access)
 	}
 	previous := make(map[string]registry.SessionActivity)
 	snapshot := func(activity registry.SessionActivitySnapshot) bool {
 		if !authenticated() {
 			return false
+		}
+		if !actor.Access.AllSessions {
+			visible := []registry.SessionActivity{}
+			for _, session := range activity.Sessions {
+				if actor.Access.AllowsSession(session.SessionID) {
+					visible = append(visible, session)
+				}
+			}
+			activity.Sessions = visible
 		}
 		raw, err := json.Marshal(activity.Sessions)
 		if err != nil {
@@ -130,6 +142,13 @@ func (s *Server) webuiActivity(w http.ResponseWriter, r *http.Request) {
 		// may happen while a database query or a slow client's batch is waiting.
 		if !authenticated() {
 			return false
+		}
+		if !actor.Access.AllowsSession(event.SessionID) {
+			// A just-archived session can disappear from the grant query.
+			// Only announce its removal if this viewer had already seen it.
+			if _, shown := previous[event.SessionID]; !shown || event.Session != nil {
+				return true
+			}
 		}
 		raw, err := json.Marshal(event.Session)
 		if err != nil {
@@ -200,6 +219,9 @@ func (s *Server) webuiActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		current := make(map[string]bool, len(update.Snapshot.Sessions))
 		for _, session := range update.Snapshot.Sessions {
+			if !actor.Access.AllowsSession(session.SessionID) {
+				continue
+			}
 			current[session.SessionID] = true
 			before, exists := previous[session.SessionID]
 			if exists && before == session {

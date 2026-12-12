@@ -19,9 +19,15 @@
     <nav aria-label="Twarm Gateway"><a href="/tgw/webui/">Open Twarm</a> <button id="logout" hidden>Sign out</button></nav>
   </header>
   <div id="auth-warning"></div>
+  <section id="invitation" class="card" hidden>
+    <h2>Join Twarm</h2>
+    <p id="invitation-help">Create a personal passkey on this device to accept your invitation. You can then sign in with that passkey.</p>
+    <button id="invitation-accept" type="button" disabled>Create my passkey</button>
+    <p id="invitation-message" role="status"></p>
+  </section>
   <section id="auth" class="card">
-    <h2 id="auth-title">Passkey access</h2>
-    <p id="auth-description">Use a personal passkey to administer Twarm Gateway.</p>
+    <h2 id="auth-title">Sign in to Twarm</h2>
+    <p id="auth-description">Use your personal passkey to continue.</p>
     <div class="session-trust-options">
       <label class="session-trust-choice"><input id="login-trust-device" type="checkbox" aria-describedby="login-trust-help"><span>Trust this device for 30 days</span></label>
       <p id="login-trust-help" class="session-trust-help">Passkey only. Otherwise, sign-in lasts 8 hours. Trust ends on a fixed date, even while you use this device.</p>
@@ -125,6 +131,15 @@
       <div id="worker-list"></div>
       </div>
     </details>
+    <details id="users-section" class="card console-section" aria-labelledby="users-heading">
+      <summary><h2 id="users-heading">Users</h2></summary>
+      <div class="section-content">
+        <div class="row"><p>Invite people to Twarm and choose what they can access. Each person signs in with their own passkey.</p><button id="user-add" type="button">Add user</button></div>
+        <p id="users-status" class="muted" role="status"></p>
+        <p id="users-error" class="notice error" role="alert" hidden></p>
+        <div id="user-list"></div>
+      </div>
+    </details>
     <details id="passkey-section" class="card console-section" aria-labelledby="passkey-heading">
       <summary><h2 id="passkey-heading">Passkeys</h2></summary>
       <div class="section-content">
@@ -135,7 +150,7 @@
     <details id="browser-session-section" class="card console-section" aria-labelledby="browser-session-heading">
       <summary><h2 id="browser-session-heading">Browser sessions</h2></summary>
       <div class="section-content">
-      <div class="row"><p>Review signed-in browsers and end access you no longer need. Browser labels are approximate.</p><button id="logout-everywhere" class="danger">Sign out everywhere</button></div>
+      <div class="row"><p>Review your signed-in browsers and end access you no longer need. Browser labels are approximate.</p><button id="logout-everywhere" class="danger">Sign out everywhere</button></div>
       <section class="current-device" aria-labelledby="current-device-heading">
         <h3 id="current-device-heading">This device</h3>
         <p id="current-device-status" class="muted" role="status"></p>
@@ -155,7 +170,7 @@
     <details id="password-section" class="card console-section" aria-labelledby="password-heading">
       <summary><h2 id="password-heading">Password sign-in</h2></summary>
       <div class="section-content">
-      <p>Optionally allow a gateway username and password alongside your passkeys.</p>
+      <p>Optionally enable a username and password for your own account alongside your passkeys.</p>
       <p id="password-settings-status" class="muted" role="status">Loading password settings…</p>
       <div class="password-settings-actions">
         <button id="password-edit" class="secondary" hidden>Enable password sign-in</button>
@@ -165,6 +180,45 @@
     </details>
   </section>
 </main>
+<dialog id="user-dialog" class="bot-dialog" aria-labelledby="user-title">
+  <div class="row bot-dialog-heading"><h2 id="user-title">Add user</h2><button id="user-close" class="secondary" type="button">Close</button></div>
+  <form id="user-form">
+    <fieldset id="user-fields">
+      <div class="user-identity">
+        <label>Name<input id="user-name" required maxlength="64" autocomplete="off" placeholder="e.g. Alex"></label>
+        <label>Role<select id="user-role"><option value="regular">Regular user</option><option value="admin">Administrator</option></select></label>
+      </div>
+      <p class="notice" id="user-admin-help" hidden>Administrators manage users, workers, voice settings and Telegram bots. They can open, create, archive and delete any session.</p>
+      <div id="user-regular">
+        <label>Session access<select id="user-scope"><option value="selected">Selected sessions only</option><option value="all">All current and future sessions</option></select></label>
+        <div id="user-selection">
+          <div class="user-filter">
+            <input id="user-search" type="search" aria-label="Filter by session name, ID, worker or folder" placeholder="Find a session…" autocomplete="off">
+            <span id="user-count" class="badge" aria-live="polite"></span>
+          </div>
+          <div id="user-sessions" role="group" aria-label="Shared sessions"></div>
+          <p id="user-no-matches" class="muted" hidden>No matching sessions.</p>
+        </div>
+        <p class="muted">People can send prompts, answer questions and work with files in shared sessions. The agent keeps its worker’s system permissions.</p>
+        <h3>Additional permissions</h3>
+        <label class="user-choice"><input type="checkbox" id="user-create"><span>Create sessions<small>Browse available workspace folders and create sessions on enabled workers. New sessions are automatically shared with their creator.</small></span></label>
+        <label class="user-choice"><input type="checkbox" id="user-voice"><span>Use advanced voice mode<small>Make GPT Live calls using the gateway’s OpenAI account when voice is enabled.</small></span></label>
+        <label class="user-choice"><input type="checkbox" id="user-telegram"><span>Bind Telegram bots<small>Connect, move or disconnect bots within accessible sessions. The bot’s Telegram owner can interact with the connected session.</small></span></label>
+      </div>
+      <label id="user-disabled-row" class="user-choice" hidden><input type="checkbox" id="user-disabled"><span>Disable account</span></label>
+      <p id="user-edit-note" class="muted" hidden></p>
+    </fieldset>
+    <div class="bot-dialog-actions"><button type="submit" id="user-save">Create invitation</button><button type="button" id="user-cancel" class="secondary">Cancel</button></div>
+  </form>
+  <section id="user-link" hidden>
+    <p id="user-link-help"></p>
+    <label>One-time invitation link<input type="text" id="user-url" readonly autocomplete="off" spellcheck="false"></label>
+    <p class="muted">Share this link privately. Anyone who opens it first can register the account’s passkey. Creating another link cancels this one.</p>
+    <div class="bot-dialog-actions"><button id="user-copy" type="button">Copy link</button><button id="user-done" type="button" class="secondary">Done</button></div>
+    <p id="user-copy-status" role="status" class="muted"></p>
+  </section>
+  <p id="user-error" role="alert" class="notice error" hidden></p>
+</dialog>
 <dialog id="bot-token-dialog" class="bot-dialog" aria-labelledby="bot-token-heading" aria-describedby="bot-token-description">
   <form id="bot-token-form">
     <div class="row bot-dialog-heading"><h2 id="bot-token-heading">Connect existing bot</h2><button id="bot-token-close" type="button" class="secondary" aria-label="Close bot token dialog">Close</button></div>
@@ -290,6 +344,7 @@
   </form>
 </dialog>
 <script src="/tgw/admin/static/session-auth.js"></script>
+<script src="/tgw/admin/static/web-users.js"></script>
 <script src="/tgw/admin/static/app.js"></script>
 </body>
 </html>

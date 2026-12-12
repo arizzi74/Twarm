@@ -25,7 +25,8 @@ func (s *Server) webuiFile(w http.ResponseWriter, r *http.Request) {
 		method(w)
 		return
 	}
-	if _, ok := s.requireAuth(w, r, true); !ok {
+	credential, ok := s.requireUser(w, r, true)
+	if !ok {
 		return
 	}
 	var in struct {
@@ -41,6 +42,9 @@ func (s *Server) webuiFile(w http.ResponseWriter, r *http.Request) {
 	_, pathErr := protocol.NormalizeWebUIFilePath(in.Path)
 	if err != nil || id == uuid.Nil || pathErr != nil {
 		bad(w)
+		return
+	}
+	if !visibleSession(w, r, credential.Access, id.String()) {
 		return
 	}
 	if s.webui == nil {
@@ -79,8 +83,8 @@ func (s *Server) webuiFile(w http.ResponseWriter, r *http.Request) {
 	check := func() error {
 		checkCtx, done := context.WithTimeout(ctx, 5*time.Second)
 		defer done()
-		if _, err := s.store.ValidateAdminSession(checkCtx, authCookie.Value); err != nil {
-			return err
+		if c, err := s.store.ValidateAdminSession(checkCtx, authCookie.Value); err != nil || !c.Access.AllowsSession(id.String()) {
+			return registry.ErrAdminSessionInvalid
 		}
 		if err := stream.Check(checkCtx); err != nil {
 			return err

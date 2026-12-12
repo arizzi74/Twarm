@@ -1,4 +1,6 @@
-// Package buildinfo holds release metadata injected by the build scripts.
+// Package buildinfo holds the shared gateway, worker and manager version.
 package buildinfo
 
-var Version = "dev"
+// Version is the default for local builds. Release builds override it with
+// the Git tag (without its leading v) via -ldflags -X.
+var Version = "0.8.0"

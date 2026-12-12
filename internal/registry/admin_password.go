@@ -27,10 +27,23 @@ type AdminPasswordSettings struct {
 }
 
 func (s *Store) AdminPasswordSettings(ctx context.Context) (AdminPasswordSettings, error) {
-	var settings AdminPasswordSettings
-	err := s.pool.QueryRow(ctx, `SELECT p.username FROM admin_password_login p
+	return s.UserPasswordSettings(ctx, 1)
+}
+
+const activePasswordSQL = ` FROM admin_password_login p
  JOIN admin_credentials c ON c.credential_id=p.credential_id
- WHERE p.login_id=1 AND c.kind='password' AND c.revoked_at IS NULL`).Scan(&settings.Username)
+ JOIN admin_users u ON u.user_id=p.login_id AND u.user_handle=c.user_handle
+ WHERE u.enabled AND u.is_admin AND c.kind='password' AND c.revoked_at IS NULL`
+
+func (s *Store) PasswordLoginAvailable(ctx context.Context) (bool, error) {
+	var available bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+activePasswordSQL+`)`).Scan(&available)
+	return available, err
+}
+
+func (s *Store) UserPasswordSettings(ctx context.Context, id int64) (AdminPasswordSettings, error) {
+	var settings AdminPasswordSettings
+	err := s.pool.QueryRow(ctx, `SELECT p.username`+activePasswordSQL+` AND p.login_id=$1`, id).Scan(&settings.Username)
 	if errors.Is(err, sql.ErrNoRows) {
 		return settings, nil
 	}
@@ -76,11 +89,18 @@ func (s *Store) SetAdminPassword(ctx context.Context, currentToken, username, pa
 		return err
 	}
 	defer tx.Rollback(ctx)
-	handle, err := authorizeAdminPasswordWrite(ctx, tx, currentToken)
+	handle, err := authorizeWebAdminWrite(ctx, tx, currentToken)
 	if err != nil {
 		return err
 	}
-	if err = revokeAdminPasswordCredential(ctx, tx); err != nil {
+	var taken bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM admin_password_login p JOIN admin_users u ON p.login_id=u.user_id WHERE p.username=$1 AND u.user_handle<>$2)`, username, handle).Scan(&taken); err != nil {
+		return err
+	}
+	if taken {
+		return ErrWebUserConflict
+	}
+	if err = revokeAdminPasswordCredential(ctx, tx, handle); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO admin_credentials
@@ -89,8 +109,7 @@ func (s *Store) SetAdminPassword(ctx context.Context, currentToken, username, pa
 		return err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO admin_password_login(login_id,username,password_hash,credential_id)
- VALUES(1,$1,$2,$3) ON CONFLICT(login_id) DO UPDATE SET username=excluded.username,
- password_hash=excluded.password_hash,credential_id=excluded.credential_id,updated_at=`+sqliteNow, username, encoded, credentialID); err != nil {
+ SELECT user_id,$1,$2,$3 FROM admin_users WHERE user_handle=$4`, username, encoded, credentialID, handle); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -104,13 +123,11 @@ func (s *Store) DisableAdminPassword(ctx context.Context, currentToken string) e
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = authorizeAdminPasswordWrite(ctx, tx, currentToken); err != nil {
+	handle, err := authorizeWebAdminWrite(ctx, tx, currentToken)
+	if err != nil {
 		return err
 	}
-	if err = revokeAdminPasswordCredential(ctx, tx); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `DELETE FROM admin_password_login WHERE login_id=1`); err != nil {
+	if err = revokeAdminPasswordCredential(ctx, tx, handle); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -122,13 +139,13 @@ func (s *Store) checkAdminPasswordWrite(ctx context.Context, token string) error
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = authorizeAdminPasswordWrite(ctx, tx, token); err != nil {
+	if _, err = authorizeWebAdminWrite(ctx, tx, token); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func authorizeAdminPasswordWrite(ctx context.Context, tx *dbTx, token string) ([]byte, error) {
+func authorizeWebAdminWrite(ctx context.Context, tx *dbTx, token string) ([]byte, error) {
 	var handle []byte
 	var recent bool
 	err := tx.QueryRow(ctx, `SELECT c.user_handle,
@@ -145,7 +162,7 @@ func authorizeAdminPasswordWrite(ctx context.Context, tx *dbTx, token string) ([
 		return nil, ErrAdminReauthenticationRequired
 	}
 	var bootstrapped bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM admin_users u WHERE u.user_id=1 AND u.user_handle=$1
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM admin_users u WHERE u.is_admin AND u.enabled AND u.user_handle=$1
  AND EXISTS(SELECT 1 FROM admin_credentials c WHERE c.user_handle=u.user_handle AND c.kind='passkey' AND c.revoked_at IS NULL))`, handle).Scan(&bootstrapped)
 	if err != nil {
 		return nil, err
@@ -156,21 +173,24 @@ func authorizeAdminPasswordWrite(ctx context.Context, tx *dbTx, token string) ([
 	return handle, nil
 }
 
-func revokeAdminPasswordCredential(ctx context.Context, tx *dbTx) error {
+func revokeAdminPasswordCredential(ctx context.Context, tx *dbTx, handle []byte) error {
 	// Include expired sessions: notification subscriptions may outlive cookies.
 	if _, err := tx.Exec(ctx, `DELETE FROM webpush_subscriptions WHERE credential_id IN
- (SELECT credential_id FROM admin_credentials WHERE kind='password')`); err != nil {
+ (SELECT credential_id FROM admin_credentials WHERE kind='password' AND user_handle=$1)`, handle); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE admin_drafts SET ciphertext=NULL,deleted=1 WHERE admin_session_id IN
- (SELECT a.session_id FROM admin_sessions a JOIN admin_credentials c ON c.credential_id=a.credential_id WHERE c.kind='password')`); err != nil {
+ (SELECT a.session_id FROM admin_sessions a JOIN admin_credentials c ON c.credential_id=a.credential_id WHERE c.kind='password' AND c.user_handle=$1)`, handle); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE admin_sessions SET revoked_at=`+sqliteNow+` WHERE revoked_at IS NULL AND credential_id IN
- (SELECT credential_id FROM admin_credentials WHERE kind='password')`); err != nil {
+ (SELECT credential_id FROM admin_credentials WHERE kind='password' AND user_handle=$1)`, handle); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE admin_credentials SET revoked_at=`+sqliteNow+` WHERE kind='password' AND revoked_at IS NULL`)
+	if _, err := tx.Exec(ctx, `UPDATE admin_credentials SET revoked_at=`+sqliteNow+` WHERE kind='password' AND user_handle=$1 AND revoked_at IS NULL`, handle); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM admin_password_login WHERE login_id=(SELECT user_id FROM admin_users WHERE user_handle=$1)`, handle)
 	return err
 }
 
@@ -189,7 +209,7 @@ func (s *Store) LoginAdminPassword(ctx context.Context, username, password, pred
 	if !valid || len(password) > 256 {
 		return "", ErrAdminPasswordInvalid
 	}
-	snapshot, err := s.adminPasswordLoginSnapshot(ctx, predecessorToken)
+	snapshot, err := s.adminPasswordLoginSnapshot(ctx, predecessorToken, username)
 	if err != nil {
 		return "", err
 	}
@@ -204,17 +224,14 @@ func (s *Store) LoginAdminPassword(ctx context.Context, username, password, pred
 	return s.completeAdminPasswordLogin(ctx, snapshot, adminBrowserLabel(userAgent))
 }
 
-func (s *Store) adminPasswordLoginSnapshot(ctx context.Context, predecessorToken string) (adminPasswordLoginSnapshot, error) {
+func (s *Store) adminPasswordLoginSnapshot(ctx context.Context, predecessorToken, username string) (adminPasswordLoginSnapshot, error) {
 	var snapshot adminPasswordLoginSnapshot
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return snapshot, err
 	}
 	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `SELECT p.username,p.password_hash,c.credential_id,c.user_handle FROM admin_password_login p
- JOIN admin_credentials c ON c.credential_id=p.credential_id
- JOIN admin_users u ON u.user_id=1 AND u.user_handle=c.user_handle
- WHERE p.login_id=1 AND c.kind='password' AND c.revoked_at IS NULL`).Scan(&snapshot.username, &snapshot.encoded, &snapshot.credentialID, &snapshot.handle)
+	err = tx.QueryRow(ctx, `SELECT p.username,p.password_hash,c.credential_id,c.user_handle`+activePasswordSQL+` AND p.username=$1`, username).Scan(&snapshot.username, &snapshot.encoded, &snapshot.credentialID, &snapshot.handle)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return snapshot, err
 	}
@@ -239,10 +256,7 @@ func (s *Store) completeAdminPasswordLogin(ctx context.Context, snapshot adminPa
 	defer tx.Rollback(ctx)
 	var currentHash string
 	var currentID, handle []byte
-	err = tx.QueryRow(ctx, `SELECT p.password_hash,c.credential_id,c.user_handle FROM admin_password_login p
- JOIN admin_credentials c ON c.credential_id=p.credential_id
- JOIN admin_users u ON u.user_id=1 AND u.user_handle=c.user_handle
- WHERE p.login_id=1 AND c.kind='password' AND c.revoked_at IS NULL`).Scan(&currentHash, &currentID, &handle)
+	err = tx.QueryRow(ctx, `SELECT p.password_hash,c.credential_id,c.user_handle`+activePasswordSQL+` AND p.username=$1`, snapshot.username).Scan(&currentHash, &currentID, &handle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrAdminPasswordInvalid
 	}

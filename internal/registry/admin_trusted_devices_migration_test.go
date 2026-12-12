@@ -10,7 +10,8 @@ import (
 	"github.com/iaia/telegramgw/migrations"
 )
 
-func TestAdminTrustedDeviceMigrationPreservesOrdinarySessionAndCeremony(t *testing.T) {
+func legacyAdminStore(t *testing.T, schemaVersion int64) (*Store, *dbTx) {
+	t.Helper()
 	ctx := t.Context()
 	s, err := Open(ctx, filepath.Join(t.TempDir(), "legacy-gateway.db"))
 	if err != nil {
@@ -21,7 +22,7 @@ func TestAdminTrustedDeviceMigrationPreservesOrdinarySessionAndCeremony(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 	if _, err = tx.Exec(ctx, `CREATE TABLE schema_migrations (
  version INTEGER NOT NULL PRIMARY KEY, checksum BLOB NOT NULL,
  applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000000Z')
@@ -33,7 +34,7 @@ func TestAdminTrustedDeviceMigrationPreservesOrdinarySessionAndCeremony(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		if version > 27 {
+		if version > schemaVersion {
 			continue
 		}
 		migration, err := migrations.SQL.ReadFile(file)
@@ -48,13 +49,24 @@ func TestAdminTrustedDeviceMigrationPreservesOrdinarySessionAndCeremony(t *testi
 			t.Fatal(err)
 		}
 	}
+	return s, tx
+}
+
+func TestAdminTrustedDeviceMigrationPreservesOrdinarySessionAndCeremony(t *testing.T) {
+	ctx := t.Context()
+	s, tx := legacyAdminStore(t, 27)
+	var err error
 	credentialID := []byte("legacy-passkey")
 	token, binding := "legacy-token", "legacy-ceremony-binding"
 	sessionID, ceremonyID := uuid.New(), uuid.New()
 	created := time.Now().UTC().Add(-time.Hour)
 	expires := created.Add(8 * time.Hour)
+	owner := []byte("legacy-owner-handle")
+	if _, err = tx.Exec(ctx, `INSERT INTO admin_users(user_id,user_handle) VALUES(1,$1)`, owner); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = tx.Exec(ctx, `INSERT INTO admin_credentials(credential_id,user_handle,public_key,credential_json)
- VALUES($1,$2,$1,'{"authenticator":{"signCount":1}}')`, credentialID, []byte("legacy-owner")); err != nil {
+ VALUES($1,$2,$1,'{"authenticator":{"signCount":1}}')`, credentialID, owner); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO admin_sessions(session_id,credential_id,token_hash,created_at,expires_at,browser_label)

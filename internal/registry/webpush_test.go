@@ -27,6 +27,9 @@ func webPushTestKeys(t *testing.T) (string, string) {
 }
 func webPushTestLogin(t *testing.T, s *Store) (string, []byte) {
 	t.Helper()
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO admin_users(user_id,user_handle,name,is_admin) VALUES(1,$1,'admin',1) ON CONFLICT(user_id) DO NOTHING`, []byte("webpush-test-owner")); err != nil {
+		t.Fatal(err)
+	}
 	id := []byte(uuid.NewString())
 	err := insertAdminCredential(context.Background(), s.pool, AdminCredential{ID: id, UserHandle: []byte("webpush-test-owner"), CredentialJSON: []byte(`{"authenticator":{"signCount":1}}`)})
 	if err != nil {
