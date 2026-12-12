@@ -232,7 +232,7 @@ func TestWebUserActivityScopeAndDisable(t *testing.T) {
 }
 
 func TestRegularWebUIRequest(t *testing.T) {
-	for _, method := range []string{"thread/resume", "thread/read", "turn/start", "turn/steer", "turn/interrupt", "gateway/upload", "gateway/history/messages", "gateway/answer", "gateway/questions"} {
+	for _, method := range []string{"thread/resume", "thread/read", "turn/start", "turn/steer", "turn/interrupt", "gateway/upload", "gateway/history/messages", "gateway/tool/read", "gateway/answer", "gateway/questions"} {
 		if _, ok := regularWebUIRequest([]byte(fmt.Sprintf(`{"id":1,"method":%q}`, method))); !ok {
 			t.Errorf("%s blocked", method)
 		}

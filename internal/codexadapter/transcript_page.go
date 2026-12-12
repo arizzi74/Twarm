@@ -25,8 +25,8 @@ type TranscriptTurn struct {
 }
 
 // ReadTranscriptTurnPage requests at most one source turn. Official runtimes
-// without thread/items/list can only bound history at this granularity; the
-// existing native transport frame ceiling still applies to the cold read.
+// without thread/items/list can only bound history at this granularity.
+// Projected sources shrink the items before the ordinary RPC frame limit.
 func (c *Client) ReadTranscriptTurnPage(ctx context.Context, threadID, cursor, direction string, full bool) (TranscriptTurnPage, error) {
 	if strings.TrimSpace(threadID) == "" || len(threadID) > 512 || len(cursor) > 4096 || (direction != "asc" && direction != "desc") {
 		return TranscriptTurnPage{}, errors.New("invalid transcript page request")

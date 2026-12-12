@@ -2314,7 +2314,7 @@
           clearTimeout(request.timer); state.pending.delete(String(message.id));
           if (message.error) {
             const error = new Error(message.error.message || agentLabel() + ' rejected this request.');
-            error.rpcResponse = true; request.reject(error);
+            error.rpcResponse = true; error.rpcCode = message.error.code; request.reject(error);
           } else request.resolve(message.result);
         }
         else if (message.error && state.questions.has(String(message.id))) {
@@ -2408,9 +2408,15 @@
     state.turn = null;
     turnTimes = new Map(); turnCursor = null;
     state.questionsStatus = 'loading';
-    let initialItems = [];
+    let initialItems = [], historyUnavailable = false;
     const [, metadata] = await Promise.all([
-      rpc('thread/items/list', { threadId, limit: 20, sortDirection: 'desc' }).then(page => {
+      rpc('thread/items/list', { threadId, limit: 20, sortDirection: 'desc' }).catch(error => {
+        // Only the isolated history source failed. Resume has succeeded and
+        // Promise.all still requires authoritative turn metadata below.
+        if (error.rpcCode !== -32091) throw error;
+        historyUnavailable = true;
+        return { data: [] };
+      }).then(page => {
         if (!current()) return;
         const preserve = state.items.size > 0;
         const previous = { top: $('transcript').scrollTop, bottom: followLatest };
@@ -2449,6 +2455,7 @@
     for (const turn of thread.turns || []) if (isRunning(turn.status)) state.turn = turn.id;
     state.loading = false;
     recoverNotice('connection', 'history');
+    if (historyUnavailable) notice('Saved messages are unavailable. Live updates are connected. Reconnect to retry history.', 'history');
     for (const message of state.queuedEvents.splice(0)) handleEvent(message, true);
 
     renderMessages(false);
@@ -2712,8 +2719,72 @@
       return body;
     } };
   }
+  // Only an explicit expansion asks the worker for a tool body. Keep the
+  // open element (including its in-flight request) across transcript repaints.
+  function deferredToolBody(details, item) {
+    const ref = item.toolRef, generation = state.generation, socket = state.socket;
+    const threadId = state.selected?.codex_thread_id;
+    details.dataset.toolRef = ref;
+    let body, pending;
+    const current = () => generation === state.generation && socket === state.socket && state.connected &&
+      state.items.get(item.id)?.toolRef === ref && state.selected?.codex_thread_id === threadId;
+    details._renderToolBody = () => {
+      if (!details.open || body) return;
+      const slot = body = node('div', 'tool-body');
+      details.append(slot);
+      if (!current()) { slot.append(node('p', 'muted small', 'Reconnect to load tool details.')); return; }
+      const loading = node('p', 'muted small', 'Loading tool details…');
+      loading.setAttribute('role', 'status');
+      slot.append(loading);
+      if (!pending) {
+        pending = historyRead('gateway/tool/read', { threadId, ref }).finally(() => { pending = null; });
+      }
+      const visible = () => slot === body && details.open && details.isConnected && current();
+      pending.then(result => {
+        if (!visible()) return;
+        const full = result?.item;
+        if (result?.turnId !== item._turn || full?.id !== item.id || full?.type !== item.type || full.toolPreview) {
+          throw new Error('The tool changed. Reconnect to refresh the conversation.');
+        }
+        slot.replaceChildren(toolBody(full, full.type === 'webSearch' ? webSearchPresentation(full) : null));
+      }).catch(error => {
+        if (!visible()) return;
+        const retry = node('button', 'small', 'Retry');
+        retry.type = 'button';
+        retry.addEventListener('click', () => { slot.remove(); body = null; details._renderToolBody(); }, { once: true });
+        slot.replaceChildren(node('p', 'muted small', clean(error.message || 'Tool details are unavailable.')), retry);
+      });
+    };
+    details.addEventListener('toggle', () => {
+      if (details.open) details._renderToolBody();
+      else { body?.remove(); body = null; }
+    });
+  }
+
+  function generatedImage(body, item) {
+    if (item.revisedPrompt) body.append(node('p', '', clean(item.revisedPrompt)));
+    if (item.savedPath) body.append(node('p', 'small', clean(item.savedPath)));
+    if (item.failure) appendToolOutput(body, item.failure);
+    if (!item.result) return;
+    // Render only known raster formats. Never treat a tool result as a URL,
+    // markup or SVG. Revoke the temporary URL as soon as the image settles.
+    try {
+      const encoded = String(item.result).replace(/^data:image\/(?:png|jpeg|webp);base64,/, '');
+      const type = encoded.startsWith('iVBORw0KGgo') ? 'image/png' : encoded.startsWith('/9j/') ? 'image/jpeg' :
+        encoded.startsWith('UklGR') && atob(encoded.slice(0, 16)).slice(8) === 'WEBP' ? 'image/webp' : '';
+      if (!type) throw new Error();
+      const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type }));
+      const image = node('img', 'tool-image');
+      image.alt = 'Generated image';
+      image.onload = image.onerror = () => URL.revokeObjectURL(url);
+      image.src = url;
+      body.append(image);
+    } catch { body.append(node('p', 'muted small', 'Image preview unavailable.')); }
+  }
   function toolBody(item, search) {
     const body = document.createDocumentFragment(), type = item.type;
+    if (item.displayNotice) { body.append(node('p', 'muted small', clean(item.displayNotice))); return body; }
     const field = (name, value, language = '') => {
       if (value === undefined || value === null) return;
       const text = clean(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
@@ -2725,8 +2796,9 @@
     if (item.arguments !== undefined) field('Arguments', item.arguments);
     else if (item.input !== undefined) field('Input', item.input);
     else if (item.params !== undefined) field('Input', item.params);
-    if (item.displayNotice) body.append(node('p', 'muted small', clean(item.displayNotice)));
-    if (search) body.append(search.body());
+    if (type === 'imageGeneration') generatedImage(body, item);
+    else if (type === 'imageView') field('Image', item.path);
+    else if (search) body.append(search.body());
     else if (type === 'fileChange') {
       for (const change of item.changes || []) { body.append(node('p', '', clean(change.path || '')), code(change.diff || '', 'diff')); }
     } else if (type === 'plan') body.append(markdown(itemText(item)));
@@ -2806,10 +2878,12 @@
       else if (type === 'mcpToolCall' || type === 'dynamicToolCall') label = [item.server || item.namespace, item.tool || item.toolName || item.name].filter(Boolean).join(' / ') || type;
       else if (search) label = search.label;
       else if (type === 'plan') label = 'Plan';
+      else if (type === 'imageGeneration') label = 'Generate image';
+      else if (type === 'imageView') label = 'View image';
       article.dataset.failed = String(status.state === 'failed');
       article.dataset.toolState = status.state;
       article.dataset.toolComplete = String(status.complete);
-      if (search && !status.complete && !search.hasBody && !item.displayNotice) article.append(node('p', 'tool-title', clean(label)));
+      if (search && !item.toolRef && !status.complete && !search.hasBody && !item.displayNotice) article.append(node('p', 'tool-title', clean(label)));
       else {
         const details = node('details', 'tool-details'), summary = node('summary', 'tool-summary');
         const preview = clean(label).slice(0, 600);
@@ -2824,15 +2898,18 @@
         if (status.complete) summary.append(document.createTextNode(' '), node('span', 'tool-outcome', status.label));
         summary.title = clean(label);
         details.append(summary);
-        // Most completed tools remain collapsed. Build their full command and
-        // result only when opened, so large native outputs do not slow history.
-        let rendered = false;
-        details._renderToolBody = () => {
-          if (rendered) return;
-          rendered = true; details.append(toolBody(item, search));
-        };
-        summary.addEventListener('click', () => { if (!details.open) details._renderToolBody(); });
-        details.addEventListener('toggle', () => { if (details.open) details._renderToolBody(); });
+        if (item.toolRef) deferredToolBody(details, item);
+        else {
+          // Older workers send inline tool bodies. Preserve those and the
+          // non-tool expanders without issuing a new request.
+          let rendered = false;
+          details._renderToolBody = () => {
+            if (rendered) return;
+            rendered = true; details.append(toolBody(item, search));
+          };
+          summary.addEventListener('click', () => { if (!details.open) details._renderToolBody(); });
+          details.addEventListener('toggle', () => { if (details.open) details._renderToolBody(); });
+        }
         article.append(details);
       }
     }
@@ -2842,7 +2919,7 @@
     const bottom = followLatest;
     const scroller = $('transcript'), top = scroller.scrollTop, viewportTop = scroller.getBoundingClientRect().top;
     const articles = [...$('messages').children];
-    const expanded = new Map(articles.map(article => [article.dataset.itemId, { open: !!article.querySelector('details[open]:not(.mermaid-source)'), complete: article.dataset.toolComplete }]));
+    const expanded = new Map(articles.map(article => [article.dataset.itemId, { open: !!article.querySelector('details[open]:not(.mermaid-source)'), complete: article.dataset.toolComplete, tool: article.querySelector('details[data-tool-ref][open]') }]));
     // A tool finishing above the viewport can remove many lines. Anchor the
     // reader to the next stable message instead of keeping a numeric scrollTop.
     // History prepending restores its own anchor after this render; applying
@@ -2856,7 +2933,9 @@
       const previousDetails = expanded.get(article.dataset.itemId);
       if (previousDetails?.open && !(previousDetails.complete === 'false' && article.dataset.toolComplete === 'true')) {
         const details = article.querySelector('details:not(.mermaid-source)');
-        if (details) { details.open = true; details._renderToolBody?.(); }
+        if (details?.dataset.toolRef && previousDetails.tool?.dataset.toolRef === details.dataset.toolRef) {
+          details.replaceWith(previousDetails.tool);
+        } else if (details) { details.open = true; details._renderToolBody?.(); }
       }
       // Reuse diagrams within the same message so live activity doesn't reset
       // their zoom/source controls or replace a decoded image with a spinner.
@@ -3012,7 +3091,7 @@
       const summary = [...(item.summary || [])]; summary[index] = (summary[index] || '') + (p.delta || '');
       item.summary = summary; state.items.set(p.itemId, item);
     } else if (method === 'turn/diff/updated') {
-      ingestItem({ id: 'diff-' + p.turnId, type: 'fileChange', changes: [{ path: 'Turn diff', diff: p.diff || '' }] }, { ...turnTimes.get(p.turnId), id: p.turnId });
+      ingestItem(p.item || { id: 'diff-' + p.turnId, type: 'fileChange', changes: [{ path: 'Turn diff', diff: p.diff || '' }] }, { ...turnTimes.get(p.turnId), id: p.turnId });
     } else if (method === 'turn/plan/updated') {
       ingestItem({ id: 'plan-' + p.turnId, type: 'plan', text: [p.explanation, ...(p.plan || []).map(step => (step.status === 'completed' ? '✓ ' : step.status === 'inProgress' ? '› ' : '○ ') + step.step)].filter(Boolean).join('\n') }, { ...turnTimes.get(p.turnId), id: p.turnId });
     } else if (method === 'thread/tokenUsage/updated') { updateUsage(p.tokenUsage || p); return; }
@@ -3644,21 +3723,20 @@
     const generation = state.generation, threadId = state.selected.codex_thread_id;
     let cursor = null; const found = [], seen = new Set();
     for (let page = 0; page < 20 && found.length < count; page++) {
-      const result = await rpc('thread/turns/list', { threadId, limit: 20, sortDirection: 'desc', itemsView: 'full', ...(cursor ? { cursor } : {}) });
+      const result = await rpc('thread/items/list', { threadId, limit: 20, sortDirection: 'desc', ...(cursor ? { cursor } : {}) });
       if (generation !== state.generation) throw new Error('The selected session changed.');
-      for (const turn of result.data || []) {
-        for (const item of [...(turn.items || [])].reverse()) {
-          if (!['userMessage', 'agentMessage'].includes(item.type) || item.phase === 'commentary') continue;
-          const key = turn.id + ':' + item.id;
-          if (seen.has(key)) continue; seen.add(key);
-          const value = item.type === 'userMessage' ? promptText(itemText(item)) : itemText(item);
-          if (!value.trim()) continue;
-          const previous = state.items.get(item.id);
-          const timing = itemTiming(item, turn, {}, previous?._turn === turn.id ? previous : undefined);
-          const date = itemDate(timing), label = itemTimeLabel(timing);
-          found.push({ role: item.type === 'userMessage' ? 'You' : agentLabel(), text: value, time: date ? (label ? label + ': ' : '') + date.toLocaleString() : 'Date/time unavailable' });
-          if (found.length === count) break;
-        }
+      for (const { item, turnId, turnStartedAt, ...timing } of result.data || []) {
+        if (!item || !['userMessage', 'agentMessage'].includes(item.type) || item.phase === 'commentary') continue;
+        const key = turnId + ':' + item.id;
+        if (seen.has(key)) continue; seen.add(key);
+        const value = item.type === 'userMessage' ? promptText(itemText(item)) : itemText(item);
+        if (!value.trim()) continue;
+        const previous = state.items.get(item.id);
+        const turn = { ...turnTimes.get(turnId), id: turnId };
+        if (turnStartedAt !== undefined) turn.startedAt = turnStartedAt;
+        const stamp = itemTiming(item, turn, timing, previous?._turn === turnId ? previous : undefined);
+        const date = itemDate(stamp), label = itemTimeLabel(stamp);
+        found.push({ role: item.type === 'userMessage' ? 'You' : agentLabel(), text: value, time: date ? (label ? label + ': ' : '') + date.toLocaleString() : 'Date/time unavailable' });
         if (found.length === count) break;
       }
       if (!result.nextCursor || result.nextCursor === cursor) break;

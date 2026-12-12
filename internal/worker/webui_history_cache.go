@@ -35,6 +35,8 @@ type webUIHistoryRequest struct {
 	Cursor, Direction string
 	Limit             int
 	conversation      bool
+	tools             *webUITools
+	tool              *webUIToolTarget
 	timestamps        chan<- *webUIHistoryTimestampWork
 }
 type webUIHistoryEntry struct {
@@ -84,9 +86,10 @@ type webUIHistoryScope struct {
 	Generation      uint64
 }
 type webUIHistorySnapshot struct {
-	id    string
-	scope webUIHistoryScope
-	turn  codexadapter.TranscriptTurn
+	id     string
+	scope  webUIHistoryScope
+	turn   codexadapter.TranscriptTurn
+	source webUIToolTarget
 	// Only fingerprints and ordering metadata survive sanitization. Keeping
 	// them with the snapshot permits later pages to recover timestamps after
 	// incremental index backfill without retaining the original message text.
@@ -223,7 +226,11 @@ func (c *webUIHistoryCache) completed(scope webUIHistoryScope, turnID string) *w
 	return nil
 }
 func (c *webUIHistoryCache) insert(scope webUIHistoryScope, turn codexadapter.TranscriptTurn, queries []rolloutTimestampQuery) (*webUIHistorySnapshot, error) {
-	bytes := 0
+	return c.insertFrom(scope, turn, queries, webUIToolTarget{})
+}
+
+func (c *webUIHistoryCache) insertFrom(scope webUIHistoryScope, turn codexadapter.TranscriptTurn, queries []rolloutTimestampQuery, source webUIToolTarget) (*webUIHistorySnapshot, error) {
+	bytes := len(source.cursor)
 	for _, item := range turn.Items {
 		bytes += len(item) + 32
 	}
@@ -249,7 +256,7 @@ func (c *webUIHistoryCache) insert(scope webUIHistoryScope, turn codexadapter.Tr
 		c.bytes -= oldest.bytes
 		delete(c.snapshots, oldest.id)
 	}
-	snapshot := &webUIHistorySnapshot{id: uuid.NewString(), scope: scope, turn: turn, timestampQueries: queries, recordedTimes: make([]*int64, len(turn.Items)), bytes: bytes, created: time.Now(), used: time.Now()}
+	snapshot := &webUIHistorySnapshot{id: uuid.NewString(), scope: scope, turn: turn, source: source, timestampQueries: queries, recordedTimes: make([]*int64, len(turn.Items)), bytes: bytes, created: time.Now(), used: time.Now()}
 	c.snapshots[snapshot.id] = snapshot
 	c.bytes += bytes
 	return snapshot, nil
@@ -287,6 +294,9 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 		return nil, validationError("The conversation workspace is no longer allowed.")
 	}
 	history := *request.history
+	if history.tool != nil {
+		return s.webUIToolDetail(ctx, client, runtime.LocalSocket, *history.tool)
+	}
 	if history.Limit < 1 || history.Limit > 20 || (history.Direction != "asc" && history.Direction != "desc") || len(history.Cursor) > 4096 {
 		return nil, validationError("Invalid bounded conversation request.")
 	}
@@ -342,18 +352,14 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 			}
 			if snapshot == nil {
 				if source == nil {
-					if open := s.agent.historySource; open != nil {
-						source, err = open(ctx, runtime.LocalSocket)
-					} else {
-						source, err = codexadapter.OpenTranscriptSource(ctx, runtime.LocalSocket)
-					}
+					source, err = s.openWebUITranscript(ctx, client, runtime.LocalSocket, nil, history.conversation)
 					if err != nil {
 						return nil, err
 					}
 				}
 				full, readErr := source.ReadPage(ctx, s.session.ThreadID, position.nativeCursor, history.Direction)
 				if readErr != nil {
-					return nil, readErr
+					return nil, errors.Join(errWebUIHistorySource, readErr)
 				}
 				if len(full.Data) != 1 || full.Data[0].ID != turn.ID {
 					return nil, validationError("Conversation changed while it was loading. Refresh the conversation.")
@@ -369,7 +375,7 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 				if err != nil {
 					return nil, err
 				}
-				snapshot, err = cache.insert(scope, turn, fingerprints)
+				snapshot, err = cache.insertFrom(scope, turn, fingerprints, webUIToolTarget{turn: turn.ID, cursor: position.nativeCursor, direction: history.Direction})
 				if err != nil {
 					return nil, err
 				}
@@ -384,6 +390,12 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 		for position.index >= 0 && position.index < len(snapshot.turn.Items) && len(page.Data) < history.Limit {
 			entry := webUIHistoryEntry{TurnID: snapshot.turn.ID, Item: snapshot.turn.Items[position.index]}
 			if !history.conversation {
+				if history.tools != nil {
+					entry.Item, err = history.tools.attachPreview(entry.Item, snapshot.source, s.agent.redactor, true)
+					if err != nil {
+						return nil, err
+					}
+				}
 				entry.RecordedAtMS = cache.recordedAt(snapshot, position.index)
 				entry.TurnStartedAt = webUIHistoryTimestamp(snapshot.turn.StartedAt)
 				entry.TurnCompletedAt = webUIHistoryTimestamp(snapshot.turn.CompletedAt)

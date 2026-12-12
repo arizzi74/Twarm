@@ -14,6 +14,10 @@ import (
 
 const webUIConversationMethod = "gateway/history/messages"
 
+// A disposable transcript reader can fail independently of the observer.
+// Never report a target, workspace, resume or metadata error as recoverable.
+var errWebUIHistorySource = errors.New("saved history source unavailable")
+
 func (r *webUIRelay) history(rpc webUIRPC) error {
 	r.mu.Lock()
 	request, ok := r.itemRequests[webUIID(rpc.ID)]
@@ -24,7 +28,7 @@ func (r *webUIRelay) history(rpc webUIRPC) error {
 		return errors.New("missing conversation request")
 	}
 	var timestamps chan *webUIHistoryTimestampWork
-	if !request.conversation {
+	if !request.conversation && request.tool == nil {
 		timestamps = make(chan *webUIHistoryTimestampWork, 1)
 		request.timestamps = timestamps
 	}
@@ -36,7 +40,11 @@ func (r *webUIRelay) history(rpc webUIRPC) error {
 	if err != nil {
 		return err
 	}
-	if len(raw) > webUIHistoryPageBytes {
+	limit := webUIHistoryPageBytes
+	if request.tool != nil {
+		limit = webUIToolDetailBytes + 4096
+	}
+	if len(raw) > limit {
 		return errors.New("conversation frame exceeds display limit")
 	}
 	if err := r.pool.send(r.ctx, protocol.WebUIFrame{ID: r.id, Action: "output", Data: raw}); err != nil {
@@ -53,16 +61,29 @@ func (r *webUIRelay) history(rpc webUIRPC) error {
 func (r *webUIRelay) historyResult(id json.RawMessage, request webUIHistoryRequest) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
 	defer cancel()
-	result, err := r.pool.c.historyWebUI(ctx, r.runtime, r.session, request)
+	request.tools = &r.tools
+	var result json.RawMessage
+	var err error
+	if read := r.pool.c.historyWebUI; read != nil {
+		result, err = read(ctx, r.runtime, r.session, request)
+	} else {
+		err = errors.New("history reader unavailable")
+	}
 	reply := webUIRPC{ID: id, Result: result}
 	if err != nil {
+		code := -32000
 		message := "Conversation could not be loaded. Reconnect to refresh it."
+		if request.tool != nil {
+			message = "Tool details could not be loaded. Try again."
+		}
 		var validation *CodexCommandValidationError
 		if errors.As(err, &validation) {
 			message = safeErrorMessage(r.pool.c.store.redactor.Load(), validation.Message, message)
+		} else if request.tool == nil && !request.conversation && errors.Is(err, errWebUIHistorySource) {
+			code = -32091
 		}
 		reply.Result = nil
-		reply.Error, _ = json.Marshal(map[string]any{"code": -32000, "message": message})
+		reply.Error, _ = json.Marshal(map[string]any{"code": code, "message": message})
 	}
 	return json.Marshal(reply)
 }
@@ -142,6 +163,14 @@ func webUIConversationItems(items []json.RawMessage, redactor *auth.Redactor) ([
 // Keep the native cursor contract and item timestamps without synthesizing any
 // dates or loading complete turns to attach this lightweight browser view.
 func webUIItemPage(raw json.RawMessage, redactors ...*auth.Redactor) (json.RawMessage, error) {
+	var redactor *auth.Redactor
+	if len(redactors) > 0 {
+		redactor = redactors[0]
+	}
+	return webUIProjectedItemPage(raw, redactor, nil)
+}
+
+func webUIProjectedItemPage(raw json.RawMessage, redactor *auth.Redactor, tools *webUITools) (json.RawMessage, error) {
 	var page struct {
 		Data            []webUIHistoryEntry `json:"data"`
 		NextCursor      *string             `json:"nextCursor,omitempty"`
@@ -165,9 +194,13 @@ func webUIItemPage(raw json.RawMessage, redactors ...*auth.Redactor) (json.RawMe
 			return nil, errors.New("Codex returned an invalid conversation item.")
 		}
 		seen[item.ID] = true
-		var redactor *auth.Redactor
-		if len(redactors) > 0 {
-			redactor = redactors[0]
+		if tools != nil && webUIToolType(item.Type) {
+			preview, err := tools.attachPreview(entry.Item, webUIToolTarget{turn: entry.TurnID}, redactor, false)
+			if err != nil {
+				return nil, err
+			}
+			page.Data[i].Item = preview
+			continue
 		}
 		items, err := webUISanitizeHistoryItems(redactor, []json.RawMessage{entry.Item})
 		if err != nil {

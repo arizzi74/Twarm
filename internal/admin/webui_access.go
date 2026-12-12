@@ -68,7 +68,7 @@ func regularWebUIRequest(body []byte) (json.RawMessage, bool) {
 	}
 	switch rpc.Method {
 	case "", "thread/resume", "thread/read", "thread/turns/list", "thread/items/list", "thread/goal/get", "thread/status/read",
-		"gateway/history/messages", "gateway/upload", "gateway/questions", "gateway/answer", "model/list", "account/rateLimits/read",
+		"gateway/history/messages", "gateway/tool/read", "gateway/upload", "gateway/questions", "gateway/answer", "model/list", "account/rateLimits/read",
 		"turn/start", "turn/steer", "turn/interrupt":
 		return rpc.ID, true
 	case "gateway/command":

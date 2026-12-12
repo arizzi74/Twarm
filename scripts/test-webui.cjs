@@ -321,7 +321,12 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
           const size = frame.params.threadId === 'thread-a' && !offset ? Math.min(limit, items.length - 1) : limit;
           result = { data: items.slice(offset, offset + size), nextCursor: offset + size < items.length ? String(offset + size) : null, backwardsCursor: null };
           if (window.testMalformedHistoryEntry) result.data.unshift({});
-          if (window.testFailInitialItems && !frame.params.cursor) { window.testFailInitialItems = false; setTimeout(() => this.emit({ id: frame.id, error: { message: 'Initial conversation history unavailable' } }), 1); return; }
+          if (window.testFailInitialItems && !frame.params.cursor) {
+            const code = window.testFailInitialItems === 'isolated' ? -32091 : -32000;
+            window.testFailInitialItems = false;
+            setTimeout(() => this.emit({ id: frame.id, error: { code, message: 'Initial conversation history unavailable' } }), 1);
+            return;
+          }
           if (window.testHoldInitialItems && !frame.params.cursor) { this.heldInitialItems = { frame, result }; return; }
           if (window.testFailOlderItems && frame.params.cursor) { window.testFailOlderItems = false; setTimeout(() => this.emit({ id: frame.id, error: { message: 'Saved history cursor expired' } }), 1); return; }
           if (window.testHoldOlderItems && frame.params.cursor) { this.heldOlderItems = { frame, result }; return; }
@@ -2253,6 +2258,13 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     assert.match(await page.locator('#notice').textContent(), /Initial conversation history unavailable/, 'A history failure keeps bootstrap in an error state');
     await page.locator('#reconnect').click(); await connected();
     assert.equal(await page.locator('#notice').isHidden(), true, 'Successful bootstrap retries clear initial history errors');
+    await page.evaluate(() => { window.testFailInitialItems = 'isolated'; });
+    await page.locator('#disconnect').click(); await page.locator('#reconnect').click(); await connected();
+    assert.match(await page.locator('#notice').textContent(), /Saved messages are unavailable.*Live updates are connected/);
+    await current({ method: 'item/completed', params: { threadId: 'thread-a', turnId: 'live-only', item: { id: 'continued', type: 'agentMessage', text: 'Live message after history failure' } } });
+    await page.locator('#messages').getByText('Live message after history failure').waitFor();
+    await page.locator('#disconnect').click(); await page.locator('#reconnect').click(); await connected();
+    assert.equal(await page.locator('#notice').isHidden(), true, 'History recovery clears the live-only notice');
     // The worker deliberately suppresses raw deltas. Recovery must follow the
     // completed public messages it actually relays to desktop and phone viewers.
     for (const width of [1440, 390]) {

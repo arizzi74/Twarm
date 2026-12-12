@@ -21,6 +21,7 @@ const runningJavascript = "node - <<'JS'\nconst ready = true;\nconst count = 42;
 const runningSources = [['running-python', runningPython, 'python'], ['running-javascript', runningJavascript, 'javascript']];
 const session = { session_id: 'tools', codex_thread_id: 'thread-tools', worker_id: 'fixture', worker_name: 'Browser fixture', runtime_id: 'codex', runtime_name: 'Codex', name: 'Tool activity regression', cwd: '/projects/tool-ui', state: 'running' };
 const saved = [
+  { id: 'lazy-saved', type: 'commandExecution', status: 'completed', command: 'print…', exitCode: 0, toolRef: 'history-ref', toolPreview: true },
   { id: 'long-success', type: 'commandExecution', status: 'completed', command: longCommand, exitCode: 0, aggregatedOutput: longOutput },
   { id: 'exit-failure', type: 'commandExecution', status: 'completed', command: 'go test ./... ' + 'long_package_name_'.repeat(50), exitCode: 7, aggregatedOutput: 'FAIL: fixture assertion\n' + hostile },
   { id: 'quiet-success', type: 'commandExecution', status: 'completed', command: 'mkdir -p /tmp/fixture', exitCode: 0, aggregatedOutput: '' },
@@ -81,6 +82,7 @@ const saved = [
         if (!frame.method) return;
         let result = {};
         if (frame.method === 'thread/resume') result = { thread: { id: 'thread-tools' }, model: 'codex' };
+        else if (frame.method === 'gateway/tool/read') { this.heldTool = frame; return; }
         else if (frame.method === 'thread/turns/list') result = { data: [{ id: 'active-turn', status: 'inProgress', items: [] }], nextCursor: null };
         else if (frame.method === 'thread/items/list') {
           if (!frame.params.cursor) result = { data: [...saved].reverse().map(entry), nextCursor: 'older-tools' };
@@ -129,6 +131,54 @@ const saved = [
     await page.waitForSelector('#connection[data-state="connected"]');
     await page.waitForFunction(() => Boolean(window.testSockets.at(-1)?.heldHistory));
     await article('long-success').waitFor();
+    const readCount = () => page.evaluate(() => window.testSent.filter(x => x.method === 'gateway/tool/read').length);
+    assert.equal(await readCount(), 0, 'Initial load and history top-up only request previews');
+    await assertState('lazy-saved', 'succeeded');
+    assert.doesNotMatch(await article('lazy-saved').textContent(), /FULL_OUTPUT_END/);
+    await article('lazy-saved').locator('summary').press('Enter');
+    await page.waitForFunction(() => window.testSockets.at(-1).heldTool);
+    assert.equal(await readCount(), 1);
+    await events([]);
+    assert.equal(await readCount(), 1, 'Repaint while waiting does not load the same body twice');
+    await page.evaluate(() => {
+      const socket = window.testSockets.at(-1);
+      socket.emit({ id: socket.heldTool.id, result: { turnId: 'saved-turn', item: { id: 'lazy-saved', type: 'commandExecution', command: 'print full command', aggregatedOutput: 'FULL_OUTPUT_END', exitCode: 0 } } });
+    });
+    await article('lazy-saved').getByText('FULL_OUTPUT_END', { exact: true }).waitFor();
+    await events([]);
+    assert.equal(await readCount(), 1, 'A subsequent repaint reuses the visible tool body');
+    await article('lazy-saved').locator('summary').click();
+    await article('lazy-saved').locator('.tool-body').waitFor({ state: 'detached' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const lazyLive = { id: 'lazy-live', type: 'dynamicToolCall', namespace: 'claude', tool: 'Bash', status: 'inProgress', toolRef: 'live-ref', toolPreview: true };
+    await events([itemEvent('item/started', lazyLive)]);
+    assert.equal(await readCount(), 1, 'Running preview did not fetch arguments');
+    await article('lazy-live').locator('summary').click();
+    await page.waitForFunction(() => window.testSockets.at(-1).heldTool.params.ref === 'live-ref');
+    await events([itemEvent('item/completed', { ...lazyLive, status: 'completed', success: true, toolRef: 'done-ref' })]);
+    assert.equal(await isOpen('lazy-live'), false, 'A completion closes the running preview');
+    await page.evaluate(() => {
+      const socket = window.testSockets.at(-1);
+      socket.emit({ id: socket.heldTool.id, result: { turnId: 'active-turn', item: { id: 'lazy-live', type: 'dynamicToolCall', output: 'OLD_OUTPUT' } } });
+    });
+    assert.equal(await readCount(), 2, 'Completion did not start an unrequested fetch');
+    await article('lazy-live').locator('summary').click();
+    await page.waitForFunction(() => window.testSockets.at(-1).heldTool.params.ref === 'done-ref');
+    await page.evaluate(() => {
+      const socket = window.testSockets.at(-1);
+      socket.emit({ id: socket.heldTool.id, result: { turnId: 'wrong-turn', item: { id: 'lazy-live', type: 'dynamicToolCall', output: 'OTHER_OUTPUT' } } });
+    });
+    await article('lazy-live').getByRole('button', { name: 'Retry' }).click();
+    await page.waitForFunction(() => window.testSent.filter(x => x.method === 'gateway/tool/read').length === 4);
+    await page.evaluate(hostile => {
+      const socket = window.testSockets.at(-1);
+      socket.emit({ id: socket.heldTool.id, result: { turnId: 'active-turn', item: { id: 'lazy-live', type: 'dynamicToolCall', namespace: 'claude', tool: 'Bash', arguments: { command: 'fixture' }, output: 'ONLY_THIS_TOOL\n' + hostile } } });
+    }, hostile);
+    await article('lazy-live').getByText(/ONLY_THIS_TOOL/).first().waitFor();
+    assert.doesNotMatch(await article('lazy-live').textContent(), /OLD_OUTPUT|OTHER_OUTPUT/);
+    await assertSafe();
+    await article('lazy-live').locator('summary').click();
+    await page.setViewportSize({ width: 1440, height: 1000 });
     for (const [id, state] of [['long-success', 'succeeded'], ['exit-failure', 'failed'], ['mcp-failure', 'failed'], ['dynamic-success', 'succeeded'], ['dynamic-failure', 'failed'], ['interrupted', 'interrupted'], ['cancelled', 'cancelled'], ['unknown-outcome', 'completed']]) {
       await assertState(id, state);
       assert.equal(await isOpen(id), false, id + ' starts collapsed in saved history');

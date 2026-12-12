@@ -50,6 +50,7 @@ type webUIRelay struct {
 	pending         map[string]string       // browser request ID -> method
 	requests        map[string]webUIRequest // native server request ID -> original request
 	commands        map[string]struct{}     // never replay a completed command on this connection
+	tools           webUITools
 	historyFallback bool
 	itemRequests    map[string]webUIHistoryRequest
 	historyRequests chan webUIRPC // bounded work for the browser input loop
@@ -332,7 +333,7 @@ func (r *webUIRelay) forwardInput(conn *websocket.Conn, data []byte) error {
 		r.observerReady = true
 		r.mu.Unlock()
 	}
-	if rpc.Method == webUIConversationMethod {
+	if rpc.Method == webUIConversationMethod || rpc.Method == webUIToolMethod {
 		return r.history(rpc)
 	}
 	if rpc.Method == "thread/items/list" {
@@ -486,7 +487,7 @@ func (r *webUIRelay) clientMessage(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	switch rpc.Method {
-	case "gateway/upload", "gateway/command", "gateway/questions", "gateway/answer", "turn/start", "turn/steer", "turn/interrupt", "thread/turns/list", "thread/items/list", webUIConversationMethod, "thread/goal/get", "thread/status/read", "account/rateLimits/read":
+	case "gateway/upload", "gateway/command", "gateway/questions", "gateway/answer", "turn/start", "turn/steer", "turn/interrupt", "thread/turns/list", "thread/items/list", webUIConversationMethod, webUIToolMethod, "thread/goal/get", "thread/status/read", "account/rateLimits/read":
 		// Stored inventory is a discovery snapshot. An existing terminal can
 		// have moved the thread since then, so never admit browser mutations
 		// until this connection has checked the actual resume response.
@@ -512,8 +513,17 @@ func (r *webUIRelay) clientMessage(data []byte) ([]byte, error) {
 		r.resumed = false
 	}
 	rpc.Params = params
-	if rpc.Method == "thread/items/list" || rpc.Method == webUIConversationMethod {
+	if rpc.Method == "thread/items/list" || rpc.Method == webUIConversationMethod || rpc.Method == webUIToolMethod {
 		request := webUIHistoryRequest{conversation: rpc.Method == webUIConversationMethod}
+		if rpc.Method == webUIToolMethod {
+			var ref string
+			_ = json.Unmarshal(params["ref"], &ref)
+			target, ok := r.tools.lookup(ref)
+			if !ok {
+				return nil, errors.New("Tool preview expired. Reconnect to refresh this conversation.")
+			}
+			request.tool = &target
+		}
 		_ = json.Unmarshal(params["cursor"], &request.Cursor)
 		_ = json.Unmarshal(params["sortDirection"], &request.Direction)
 		_ = json.Unmarshal(params["limit"], &request.Limit)
@@ -545,6 +555,11 @@ func webUIParams(method string, params map[string]json.RawMessage, thread string
 	case "thread/turns/list":
 		for _, key := range []string{"cursor", "limit", "sortDirection", "itemsView"} {
 			allowed[key] = true
+		}
+	case webUIToolMethod:
+		allowed["ref"] = true
+		if len(params["ref"]) != 38 {
+			return nil, errors.New("A tool reference is required.")
 		}
 	case "thread/items/list", webUIConversationMethod:
 		for _, key := range []string{"cursor", "limit", "sortDirection"} {
@@ -706,7 +721,7 @@ func (r *webUIRelay) serverMessage(data []byte) ([]byte, error) {
 				return nil, err
 			}
 		}
-		if method == "gateway/upload" || method == "gateway/command" || method == "gateway/questions" || method == "gateway/answer" || method == webUIConversationMethod {
+		if method == "gateway/upload" || method == "gateway/command" || method == "gateway/questions" || method == "gateway/answer" || method == webUIConversationMethod || method == webUIToolMethod {
 			return nil, nil // Only the session actor may complete local commands.
 		}
 		if method == "thread/items/list" {
@@ -755,7 +770,7 @@ func (r *webUIRelay) serverMessage(data []byte) ([]byte, error) {
 			if r.pool != nil {
 				redactor = r.pool.c.store.redactor.Load()
 			}
-			result, err := webUIItemPage(rpc.Result, redactor)
+			result, err := webUIProjectedItemPage(rpc.Result, redactor, &r.tools)
 			if err != nil {
 				return nil, err
 			}
@@ -878,7 +893,7 @@ func (r *webUIRelay) serverMessage(data []byte) ([]byte, error) {
 		}
 		r.requests[id] = webUIRequest{method: rpc.Method, params: rpc.Params}
 	}
-	return data, nil
+	return r.previewToolEvent(rpc, data)
 }
 
 // Preserve the native shape so the browser can merge sparse rolling updates

@@ -17,6 +17,14 @@ import (
 type TranscriptSource struct{ client *Client }
 
 func OpenTranscriptSource(ctx context.Context, socket string) (*TranscriptSource, error) {
+	return OpenProjectedTranscriptSource(ctx, socket, nil)
+}
+
+// OpenProjectedTranscriptSource reads the native response one item at a time
+// on a disposable read-only connection. A nil projection retains the original
+// small-frame transport. The observer and interactive clients never use this
+// reader. The callback must not retain the input buffer.
+func OpenProjectedTranscriptSource(ctx context.Context, socket string, project TranscriptProjection) (*TranscriptSource, error) {
 	if !filepath.IsAbs(socket) {
 		return nil, errors.New("transcript source requires the protected local runtime socket")
 	}
@@ -28,8 +36,21 @@ func OpenTranscriptSource(ctx context.Context, socket string) (*TranscriptSource
 	if err != nil {
 		return nil, err
 	}
-	ws.SetReadLimit(maxJSONRPCMessageBytes)
-	bridge := newJSONLWSBridge(ws)
+	read := ws.Read
+	if project == nil {
+		ws.SetReadLimit(maxJSONRPCMessageBytes)
+	} else {
+		ws.SetReadLimit(maxTranscriptSourceBytes)
+		read = func(ctx context.Context) (websocket.MessageType, []byte, error) {
+			kind, reader, err := ws.Reader(ctx)
+			if err != nil {
+				return kind, nil, err
+			}
+			data, err := projectTranscriptFrame(reader, project)
+			return kind, data, err
+		}
+	}
+	bridge := newJSONLWSBridgeReader(ws, read)
 	client := New(bridge.transport(bridge.Close), Config{ClientInfo: ClientInfo{Name: "telegramgw_transcript"}, RequestTimeout: 15 * time.Second})
 	if err := client.Initialize(ctx); err != nil {
 		_ = client.Close()

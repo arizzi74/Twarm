@@ -86,8 +86,18 @@ func TestWebUIHistoryOversizedColdTurnCannotCloseObserver(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing observer request")
 	}
-	if _, err := a.webUIHistory(t.Context(), runtime, session, webUIHistoryRequest{Limit: 20, Direction: "desc"}); err == nil {
-		t.Fatal("oversized source turn accepted")
+	r := testWebUIRelay()
+	r.ctx, r.runtime, r.session = t.Context(), runtime, session
+	r.pool = newWebUIRelays(&Connection{cfg: a.cfg, store: a.store, historyWebUI: a.webUIHistory}, t.Context(), nil)
+	request := webUIHistoryRequest{Limit: 20, Direction: "desc"}
+	reply, err := r.historyResult(json.RawMessage("1"), request)
+	if err != nil || !strings.Contains(string(reply), `"code":-32091`) {
+		t.Fatalf("expected isolated source failure, got %s %v", reply, err)
+	}
+	r.runtime.Generation++
+	reply, err = r.historyResult(json.RawMessage("2"), request)
+	if err != nil || !strings.Contains(string(reply), `"code":-32000`) {
+		t.Fatalf("a stale generation must not allow a live-only connection: %s %v", reply, err)
 	}
 	select {
 	case <-closed:

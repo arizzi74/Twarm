@@ -93,12 +93,16 @@ type jsonlWSBridge struct {
 }
 
 func newJSONLWSBridge(ws *websocket.Conn) *jsonlWSBridge {
+	return newJSONLWSBridgeReader(ws, ws.Read)
+}
+
+func newJSONLWSBridgeReader(ws *websocket.Conn, read func(context.Context) (websocket.MessageType, []byte, error)) *jsonlWSBridge {
 	inReader, inWriter := io.Pipe()
 	outReader, outWriter := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	bridge := &jsonlWSBridge{inReader: inReader, inWriter: inWriter, outReader: outReader, outWriter: outWriter, ws: ws, ctx: ctx, cancel: cancel, done: make(chan error, 1)}
 	go bridge.writeLoop()
-	go bridge.readLoop()
+	go bridge.readLoop(read)
 	return bridge
 }
 
@@ -123,9 +127,9 @@ func (b *jsonlWSBridge) writeLoop() {
 	}
 }
 
-func (b *jsonlWSBridge) readLoop() {
+func (b *jsonlWSBridge) readLoop(read func(context.Context) (websocket.MessageType, []byte, error)) {
 	for {
-		kind, payload, err := b.ws.Read(b.ctx)
+		kind, payload, err := read(b.ctx)
 		if err != nil {
 			b.closeWith(fmt.Errorf("read app-server WebSocket frame: %w", err))
 			return
