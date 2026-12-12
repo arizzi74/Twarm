@@ -502,7 +502,7 @@ socket. No Codex listener is exposed over the network.
 
 ## Build and test
 
-Requires Go 1.26.10+. Live workers need the selected provider's native CLI; see
+Requires Go 1.26.12+. Live workers need the selected provider's native CLI; see
 [Codex compatibility](codex-compatibility.md) and [Claude Code workers](claude-code.md).
 Unit and integration tests use a fake Codex server and fake Claude subprocesses,
 with no model credentials.
