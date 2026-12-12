@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -35,6 +36,7 @@ type attachmentProxy struct {
 	observationEpoch  uint64
 	pausedEpoch       uint64
 	queueThreads      map[string]struct{}
+	disconnected      map[nativeTurn]struct{} // empty turn means only active status was observed
 	deletedThreads    map[string]struct{}
 	newThreadDefaults func([]byte) ([]byte, error)
 	sessions          map[*attachmentSession]struct{}
@@ -124,19 +126,31 @@ func (p *attachmentProxy) accept(w http.ResponseWriter, r *http.Request) {
 				p.queueThreads[request.thread] = struct{}{}
 			}
 		}
-		if s.activity.disconnectedError() != nil {
+		switch err := s.activity.disconnectedError(); err {
+		case errDisconnectedThreads:
+			// Don't throw away the identities needed to prove completion. A
+			// later turn on the same thread must not hide an earlier one.
+			for thread := range s.activity.threads {
+				p.rememberDisconnectedLocked(nativeTurn{thread: thread})
+			}
+			for key := range s.activity.turns {
+				p.rememberDisconnectedLocked(key)
+			}
+		case nil:
+			if p.observationGap == "" {
+				if s.activity.observationGap != "" {
+					p.observationGap = s.activity.observationGap
+				} else if len(s.activity.requests) > 0 {
+					p.observationGap = "native connection ended with only read-only requests outstanding"
+				}
+			}
+		default:
 			p.uncertain = true
 			if p.uncertaintyReason == "" {
 				p.uncertaintyReason = s.activity.uncertaintyReason
 				if p.uncertaintyReason == "" {
-					p.uncertaintyReason = "backend disconnected before native work was confirmed complete"
+					p.uncertaintyReason = "backend disconnected with unresolved activity: " + strings.TrimPrefix(err.Error(), "worker update: ")
 				}
-			}
-		} else if p.observationGap == "" {
-			if s.activity.observationGap != "" {
-				p.observationGap = s.activity.observationGap
-			} else if len(s.activity.requests) > 0 {
-				p.observationGap = "native connection ended with only read-only requests outstanding"
 			}
 		}
 		delete(p.sessions, s)
@@ -224,7 +238,7 @@ func (s *attachmentSession) fromFrontend() {
 		p.mu.Lock()
 		s.frontGone = true
 		p.observationEpoch++
-		settled := s.activity.idle() && s.forwarding == 0
+		settled := s.activity.drained() && s.forwarding == 0
 		p.mu.Unlock()
 		_ = s.frontRaw.Close()
 		if settled {
@@ -381,12 +395,31 @@ func (s *attachmentSession) fromBackend() {
 		if err != nil {
 			s.frontGone = true
 		}
-		settled := s.frontGone && s.activity.idle() && s.forwarding == 0
+		settled := s.frontGone && s.activity.drained() && s.forwarding == 0
 		p.mu.Unlock()
 		if settled {
 			return
 		}
 	}
+}
+
+func (p *attachmentProxy) rememberDisconnectedLocked(key nativeTurn) {
+	// Bound retained evidence independently of the number of reconnects. Never
+	// evict an unresolved turn to make space for a different one.
+	if _, seen := p.disconnected[key]; seen {
+		return
+	}
+	if len(p.disconnected) >= discoveryLimit || strings.TrimSpace(key.thread) == "" || len(key.thread) > 512 || len(key.turn) > 512 {
+		p.uncertain = true
+		if p.uncertaintyReason == "" {
+			p.uncertaintyReason = "disconnected native activity exceeds verification limits"
+		}
+		return
+	}
+	if p.disconnected == nil {
+		p.disconnected = make(map[nativeTurn]struct{})
+	}
+	p.disconnected[key] = struct{}{}
 }
 
 func (p *attachmentProxy) idleLocked() error {
@@ -411,9 +444,8 @@ func (p *attachmentProxy) settledLocked() error {
 	return err
 }
 
-// Only snapshot/status markers associated with an observed systemError may be
-// deferred for terminal-subagent verification. They remain active until exact
-// completion evidence is reconciled; all accepted work remains a hard blocker.
+// The recovery path may investigate disconnected threads and snapshots of
+// failed subagents. Work on a live connection still needs normal completion.
 func (p *attachmentProxy) settledCandidatesLocked(terminalSubagents bool) (map[string]string, error) {
 	if p.closed {
 		return nil, errors.New("worker update: attachment proxy is closed")
@@ -423,6 +455,9 @@ func (p *attachmentProxy) settledCandidatesLocked(terminalSubagents bool) (map[s
 			return nil, fmt.Errorf("worker update: native CLI activity could not be verified: %s", p.uncertaintyReason)
 		}
 		return nil, errors.New("worker update: native CLI activity could not be verified")
+	}
+	if len(p.disconnected) > 0 && !terminalSubagents {
+		return nil, errDisconnectedThreads
 	}
 	var candidates map[string]string
 	if terminalSubagents {
@@ -491,7 +526,7 @@ func (p *attachmentProxy) pauseForVerification(terminalSubagents bool) (map[stri
 // succeed behind the admission fence. A notification arriving during those
 // checks invalidates that evidence; retry instead of erasing new activity.
 func (p *attachmentProxy) confirmIdle() error {
-	return p.confirmIdleWithProofs(nil, false)
+	return p.confirmIdleWithProofs(nativeUpdateProof{}, false)
 }
 
 // Proofs identify the latest completed failed turn of an independently
@@ -499,10 +534,10 @@ func (p *attachmentProxy) confirmIdle() error {
 // unsubscribe acknowledgement is not proof. Validation is atomic across all
 // sessions, and any backend observation after pausing invalidates every proof.
 func (p *attachmentProxy) confirmIdleWithTerminalSubagents(proofs map[string]string) error {
-	return p.confirmIdleWithProofs(proofs, true)
+	return p.confirmIdleWithProofs(nativeUpdateProof{failed: proofs}, true)
 }
 
-func (p *attachmentProxy) confirmIdleWithProofs(proofs map[string]string, terminalSubagents bool) error {
+func (p *attachmentProxy) confirmIdleWithProofs(proofs nativeUpdateProof, terminalSubagents bool) error {
 	p.mu.Lock()
 	if !p.paused || p.pausedEpoch != p.observationEpoch {
 		p.mu.Unlock()
@@ -513,8 +548,12 @@ func (p *attachmentProxy) confirmIdleWithProofs(proofs map[string]string, termin
 		p.mu.Unlock()
 		return err
 	}
+	if !maps.Equal(p.disconnected, proofs.disconnected) {
+		p.mu.Unlock()
+		return errDisconnectedThreads
+	}
 	for thread, turn := range candidates {
-		if proof := proofs[thread]; proof == "" || (turn != "" && proof != turn) {
+		if proof := proofs.failed[thread]; proof == "" || (turn != "" && proof != turn) {
 			p.mu.Unlock()
 			return errors.New("worker update: native terminal subagent completion could not be verified")
 		}
@@ -523,11 +562,12 @@ func (p *attachmentProxy) confirmIdleWithProofs(proofs map[string]string, termin
 		for session := range p.sessions {
 			observed, _ := session.activity.terminalSubagentCandidates()
 			for thread := range observed {
-				session.activity.reconcileTerminalSubagent(thread, proofs[thread])
+				session.activity.reconcileTerminalSubagent(thread, proofs.failed[thread])
 			}
 		}
 	}
 	p.observationGap = ""
+	p.disconnected = nil
 	p.queueThreads = nil
 	var detached []*attachmentSession
 	for session := range p.sessions {
@@ -543,6 +583,12 @@ func (p *attachmentProxy) confirmIdleWithProofs(proofs map[string]string, termin
 		session.stop()
 	}
 	return nil
+}
+
+func (p *attachmentProxy) disconnectedToVerify() map[nativeTurn]struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return maps.Clone(p.disconnected)
 }
 
 func (p *attachmentProxy) queuesToVerify() []string {

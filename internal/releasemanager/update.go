@@ -557,6 +557,10 @@ func workerPrepareFailure(output []byte) string {
 		return "worker update deferred: native CLI queued work is pending or cannot be verified"
 	case "worker update: background terminals are active or cannot be verified":
 		return "worker update deferred: background terminals are active or cannot be verified"
+	case "worker update: disconnected turn completion could not be verified", "worker update: disconnected native threads need fresh verification":
+		return "worker update deferred: waiting for confirmation that disconnected work finished"
+	case "worker update: native thread load state changed during verification", "worker update: native thread changed during disconnect recovery", "worker update: native thread could not be rechecked during recovery":
+		return "worker update deferred: native activity changed or could not be rechecked"
 	case "worker update: failed subagent ancestry cannot be verified", "worker update: failed subagent turn does not match observed native activity", "worker update: native terminal subagent completion could not be verified":
 		return "worker update deferred: failed subagent completion cannot be verified"
 	case "worker update: failed subagent changed during idle verification", "worker update: native thread changed during failed subagent recovery":
@@ -583,7 +587,7 @@ func workerPrepareFailure(output []byte) string {
 		return "worker update deferred: loaded threads could not be verified"
 	case "worker update: too many native queues to verify":
 		return "worker update deferred: too many native queues to verify"
-	case "worker update: too many native queues or failed subagents to verify", "worker update: too many native threads to verify":
+	case "worker update: too many native queues or failed subagents to verify", "worker update: too many native threads to verify", "worker update: too many native activities to verify":
 		return "worker update deferred: too many native threads or queues to verify"
 	case "worker update coordination unavailable; the running worker must support update prepare":
 		return "worker update deferred: the running worker does not provide update coordination"

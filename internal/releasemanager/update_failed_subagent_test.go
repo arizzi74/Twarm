@@ -12,6 +12,8 @@ func TestWorkerPrepareFailureClassifiesFailedSubagentSafetyChecks(t *testing.T) 
 		want   string
 	}{
 		{"worker update: background terminals are active or cannot be verified", "worker update deferred: background terminals are active or cannot be verified"},
+		{"worker update: disconnected turn completion could not be verified", "worker update deferred: waiting for confirmation that disconnected work finished"},
+		{"worker update: native thread changed during disconnect recovery", "worker update deferred: native activity changed or could not be rechecked"},
 		{"worker update: failed subagent ancestry cannot be verified", "worker update deferred: failed subagent completion cannot be verified"},
 		{"worker update: failed subagent turn does not match observed native activity", "worker update deferred: failed subagent completion cannot be verified"},
 		{"worker update: native terminal subagent completion could not be verified", "worker update deferred: failed subagent completion cannot be verified"},

@@ -3,4 +3,4 @@ package buildinfo
 
 // Version is the default for local builds. Release builds override it with
 // the Git tag (without its leading v) via -ldflags -X.
-var Version = "0.8.0"
+var Version = "0.8.1"

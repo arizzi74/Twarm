@@ -8,13 +8,26 @@ import (
 	"github.com/iaia/telegramgw/internal/codexadapter"
 )
 
-func verifyRuntimeUpdateIdle(ctx context.Context, client *codexadapter.Client, queues []string, candidates map[string]string) (map[string]string, error) {
-	if len(queues) > discoveryLimit || len(candidates) > discoveryLimit {
-		return nil, errors.New("worker update: too many native queues or failed subagents to verify")
+func verifyRuntimeUpdateIdle(ctx context.Context, client *codexadapter.Client, check nativeUpdateCheck, agentKind string) (map[string]string, error) {
+	queues, candidates := check.queues, check.failed
+	if len(queues) > discoveryLimit || len(candidates) > discoveryLimit || len(check.disconnected) > discoveryLimit {
+		return nil, errors.New("worker update: too many native activities to verify")
 	}
 	proofs := make(map[string]string)
 	verified := make(map[string]bool)
 	visiting := make(map[string]bool)
+	disconnected := make(map[string][]string)
+	for key := range check.disconnected {
+		ids := disconnected[key.thread]
+		if key.turn != "" {
+			ids = append(ids, key.turn)
+		}
+		disconnected[key.thread] = ids
+	}
+	// Cold threads have no live terminal manager. Require both a complete
+	// loaded inventory and two independent cold observations in that case.
+	cold := make(map[string]bool)
+	latest := make(map[string]string)
 	queueIdle := func(threadID string) error {
 		if err := client.VerifyThreadQueueIdle(ctx, threadID); err != nil {
 			return errors.New("worker update: native CLI queued work is pending or cannot be verified")
@@ -43,6 +56,12 @@ func verifyRuntimeUpdateIdle(ctx context.Context, client *codexadapter.Client, q
 		thread, err := client.ReadThreadState(ctx, threadID)
 		if err != nil {
 			return fmt.Errorf("worker update: cannot verify native thread: %w", err)
+		}
+		if len(disconnected) > 0 {
+			cold[threadID] = thread.Status == "notLoaded" || thread.Status == "not_loaded"
+			if thread.LatestTurn != nil {
+				latest[threadID] = thread.LatestTurn.ID
+			}
 		}
 		_, candidate := candidates[threadID]
 		if thread.ActiveTurnID == "" && (thread.Status == "idle" || thread.Status == "notLoaded" || thread.Status == "not_loaded") && !candidate {
@@ -87,6 +106,19 @@ func verifyRuntimeUpdateIdle(ctx context.Context, client *codexadapter.Client, q
 			return nil, err
 		}
 	}
+	for threadID, turns := range disconnected {
+		if err := queueIdle(threadID); err != nil {
+			return nil, err
+		}
+		if err := verify(threadID); err != nil {
+			return nil, err
+		}
+		if len(turns) != 0 {
+			if err := client.VerifyTurnCompletions(ctx, threadID, turns); err != nil {
+				return nil, err
+			}
+		}
+	}
 	cursor := ""
 	seen := make(map[string]bool)
 	count := 0
@@ -104,6 +136,9 @@ func verifyRuntimeUpdateIdle(ctx context.Context, client *codexadapter.Client, q
 			if err := verify(entry.ID); err != nil {
 				return nil, err
 			}
+			if cold[entry.ID] {
+				return nil, errors.New("worker update: native thread load state changed during verification")
+			}
 		}
 		if page.NextCursor == "" {
 			break
@@ -114,7 +149,7 @@ func verifyRuntimeUpdateIdle(ctx context.Context, client *codexadapter.Client, q
 		seen[page.NextCursor] = true
 		cursor = page.NextCursor
 	}
-	if len(proofs) > 0 {
+	if len(proofs) > 0 || len(disconnected) > 0 {
 		// Recovery can retire a whole runtime. Idle descendants can still own
 		// queued prompts or background terminals, so verify every thread seen
 		// above, including ancestors absent from the loaded inventory. Re-read
@@ -123,12 +158,25 @@ func verifyRuntimeUpdateIdle(ctx context.Context, client *codexadapter.Client, q
 			if err := queueIdle(threadID); err != nil {
 				return nil, err
 			}
-			if err := client.VerifyThreadBackgroundTerminalsIdle(ctx, threadID); err != nil {
-				return nil, errors.New("worker update: background terminals are active or cannot be verified")
+			// Claude owns its own background tasks. The manager checks its
+			// bridge before verification and again before issuing the lease.
+			if !cold[threadID] && agentKind != "claude" {
+				if err := client.VerifyThreadBackgroundTerminalsIdle(ctx, threadID); err != nil {
+					return nil, errors.New("worker update: background terminals are active or cannot be verified")
+				}
 			}
 			fresh, err := client.ReadThreadState(ctx, threadID)
 			if err != nil {
-				return nil, errors.New("worker update: native thread changed during failed subagent recovery")
+				return nil, errors.New("worker update: native thread could not be rechecked during recovery")
+			}
+			if len(disconnected) != 0 {
+				var current string
+				if fresh.LatestTurn != nil {
+					current = fresh.LatestTurn.ID
+				}
+				if latest[threadID] != current || cold[threadID] != (fresh.Status == "notLoaded" || fresh.Status == "not_loaded") {
+					return nil, errors.New("worker update: native thread changed during disconnect recovery")
+				}
 			}
 			if turnID := proofs[threadID]; turnID != "" {
 				if !fresh.TerminalFailedSubAgent() || fresh.LatestTurn.ID != turnID {

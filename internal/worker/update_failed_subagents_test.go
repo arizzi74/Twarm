@@ -204,7 +204,7 @@ func TestUpdateFailedSubAgentVerifiesCandidatesOutsideLoadedInventory(t *testing
 			}
 			server.SetThreads(threads, nil)
 			updateFailedSubAgentEmptyQueues(t, server)
-			proofs, err := a.manager.verifyUpdateIdleWithRecovery(context.Background(), nil, map[string]map[string]string{runtime.ID: {"child": tc.expected}})
+			proofs, err := a.manager.verifyUpdateIdleWithRecovery(context.Background(), map[string]nativeUpdateCheck{runtime.ID: {failed: map[string]string{"child": tc.expected}}})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("candidate verification = %#v, %v; want error %t", proofs, err, tc.wantErr)
 			}
@@ -214,7 +214,7 @@ func TestUpdateFailedSubAgentVerifiesCandidatesOutsideLoadedInventory(t *testing
 				}
 				return
 			}
-			if proofs[runtime.ID]["child"] != "failed-turn" || updateFailedSubAgentCallCount(t, server.Calls(), "thread/read", "child") < 2 ||
+			if proofs[runtime.ID].failed["child"] != "failed-turn" || updateFailedSubAgentCallCount(t, server.Calls(), "thread/read", "child") < 2 ||
 				updateFailedSubAgentCallCount(t, server.Calls(), "thread/queue/list", "parent") == 0 {
 				t.Fatalf("candidate outside inventory was not independently verified: %#v", proofs)
 			}

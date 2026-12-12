@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -109,13 +110,17 @@ func TestNativeCLIReconnect(t *testing.T) {
 	}
 	nativeWait(t, 10*time.Second, "idle native attachment", func() bool { return attachedIdle(first) })
 	const draft = "unsent-reconnect-draft"
-	if _, err := master.Write([]byte(draft)); err != nil {
+	// Paste as one editor event so a terminal repaint cannot split the draft
+	// into several cursor-addressed writes between individual keystrokes.
+	if _, err := master.Write([]byte("\x1b[200~" + draft + "\x1b[201~")); err != nil {
 		t.Fatal(err)
 	}
 	nativeWait(t, 5*time.Second, "unsent draft", func() bool { return strings.Contains(text(), draft) })
-	if err := first.pause(); err != nil {
-		t.Fatalf("idle real native CLI blocked update: %v", err)
-	}
+	// Startup metadata reads can arrive after the initial idle observation.
+	// Like the updater, take the fence only once those requests have drained.
+	nativeWait(t, 10*time.Second, "idle CLI update fence", func() bool {
+		return attachedIdle(first) && first.pause() == nil
+	})
 	first.close()
 	stopServer()
 	backend, _ = startServer("second")
@@ -125,10 +130,27 @@ func TestNativeCLIReconnect(t *testing.T) {
 		t.Fatalf("stable proxy restart failed: %v", err)
 	}
 	t.Cleanup(second.close)
+	// Recent Codex versions redraw the composer without the old success
+	// banner. Require the exact saved thread to resume on the new proxy and
+	// the draft to be rendered after that request, never just during retry.
+	var resumeOffset atomic.Int64
+	second.mu.Lock()
+	defaults := second.newThreadDefaults
+	second.newThreadDefaults = func(payload []byte) ([]byte, error) {
+		var rpc struct {
+			Method string
+			Params struct{ ThreadID string }
+		}
+		if json.Unmarshal(payload, &rpc) == nil && rpc.Method == "thread/resume" && rpc.Params.ThreadID == threadID {
+			resumeOffset.Store(int64(len(text())))
+		}
+		return defaults(payload)
+	}
+	second.mu.Unlock()
 	nativeWait(t, 30*time.Second, "native reconnect", func() bool {
+		start := resumeOffset.Load()
 		rendered := text()
-		reconnected := strings.LastIndex(rendered, "Reconnected. No input was resent.")
-		return reconnected >= 0 && strings.Contains(rendered[reconnected:], draft) && attachedIdle(second)
+		return start > 0 && strings.Contains(rendered[start:], draft) && attachedIdle(second)
 	})
 	if strings.Contains(text(), "This conversation is unavailable") || strings.Contains(text(), "Automatic reconnect could not restore") {
 		t.Fatal("native reconnect did not restore the saved test thread")
@@ -136,9 +158,9 @@ func TestNativeCLIReconnect(t *testing.T) {
 	if err := syscall.Kill(command.Process.Pid, 0); err != nil {
 		t.Fatal("original native TUI process did not survive reconnect")
 	}
-	if err := second.pause(); err != nil {
-		t.Fatalf("reconnected idle native CLI blocked update: %v", err)
-	}
+	nativeWait(t, 10*time.Second, "reconnected CLI update fence", func() bool {
+		return attachedIdle(second) && second.pause() == nil
+	})
 	if err := filepath.WalkDir(filepath.Join(dir, "sessions"), func(path string, entry os.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".jsonl") {
 			data, err := os.ReadFile(path)

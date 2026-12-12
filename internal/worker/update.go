@@ -49,6 +49,18 @@ type updateState struct {
 	proxies []*attachmentProxy
 }
 
+// Keep evidence scoped to the runtime whose attachment proxy is fenced.
+type nativeUpdateCheck struct {
+	queues       []string
+	failed       map[string]string
+	disconnected map[nativeTurn]struct{}
+}
+
+type nativeUpdateProof struct {
+	failed       map[string]string
+	disconnected map[nativeTurn]struct{}
+}
+
 func updateControlPath(stateFile string) string {
 	return workerupdate.ControlPath(stateFile)
 }
@@ -200,8 +212,7 @@ func (a *Agent) prepareUpdate(ctx context.Context, ttl time.Duration) (UpdateLea
 	}
 	held := true
 	var proxies []*attachmentProxy
-	nativeQueues := make(map[string][]string)
-	recoveryCandidates := make(map[string]map[string]string)
+	checks := make(map[string]nativeUpdateCheck)
 	proxyRuntimes := make(map[*attachmentProxy]string)
 	defer func() {
 		if held {
@@ -231,14 +242,15 @@ func (a *Agent) prepareUpdate(ctx context.Context, ttl time.Duration) (UpdateLea
 			}
 			proxies = append(proxies, proxy)
 			proxyRuntimes[proxy] = runtime.runtime.ID
-			recoveryCandidates[runtime.runtime.ID] = candidates
-			nativeQueues[runtime.runtime.ID] = proxy.queuesToVerify()
+			checks[runtime.runtime.ID] = nativeUpdateCheck{
+				queues: proxy.queuesToVerify(), failed: candidates, disconnected: proxy.disconnectedToVerify(),
+			}
 		}
 	}
 	a.manager.mu.RUnlock()
 	// Ask live app servers as well as worker actors. Native CLI turns may belong
 	// to loaded threads outside the gateway's workspace discovery allowlist.
-	recoveryProofs, err := a.manager.verifyUpdateIdleWithRecovery(ctx, nativeQueues, recoveryCandidates)
+	recoveryProofs, err := a.manager.verifyUpdateIdleWithRecovery(ctx, checks)
 	if err != nil {
 		return UpdateLease{}, err
 	}
@@ -268,7 +280,7 @@ func (a *Agent) prepareUpdate(ctx context.Context, ttl time.Duration) (UpdateLea
 		return UpdateLease{}, err
 	}
 	for _, proxy := range proxies {
-		if err := proxy.confirmIdleWithTerminalSubagents(recoveryProofs[proxyRuntimes[proxy]]); err != nil {
+		if err := proxy.confirmIdleWithProofs(recoveryProofs[proxyRuntimes[proxy]], true); err != nil {
 			a.log.Info("worker update idle verification postponed", "reason", err.Error())
 			return UpdateLease{}, err
 		}
@@ -372,7 +384,8 @@ func (m *RuntimeManager) observeNativeThreadDeleted(runtime protocol.Runtime, th
 }
 
 func (m *RuntimeManager) verifyUpdateIdle(ctx context.Context) error {
-	return m.verifyUpdateIdleWithQueues(ctx, nil)
+	_, err := m.verifyUpdateIdleWithRecovery(ctx, nil)
+	return err
 }
 
 // Return fixed diagnostics only. The private status snapshot carries bounded
@@ -397,16 +410,9 @@ func runtimeRPCUpdateError(status codexadapter.UpdateSafetyStatus) error {
 	}
 }
 
-func (m *RuntimeManager) verifyUpdateIdleWithQueues(ctx context.Context, nativeQueues map[string][]string) error {
-	_, err := m.verifyUpdateIdleWithRecovery(ctx, nativeQueues, nil)
-	return err
-}
-
-// Failed internal subagents remain loaded in Codex with a latched systemError.
-// Verify their terminal turn and empty queues behind the same admission fence
-// as ordinary idle checks. The update restart retires them without archiving or
-// deleting their history. Accepted work and uncertain RPC outcomes still block.
-func (m *RuntimeManager) verifyUpdateIdleWithRecovery(ctx context.Context, nativeQueues map[string][]string, candidates map[string]map[string]string) (map[string]map[string]string, error) {
+// Verify disconnected turns and failed subagents behind the same admission
+// fence as ordinary idle checks. Unknown RPC outcomes still block.
+func (m *RuntimeManager) verifyUpdateIdleWithRecovery(ctx context.Context, checks map[string]nativeUpdateCheck) (map[string]nativeUpdateProof, error) {
 	if err := m.verifyClaudeUpdateIdle(); err != nil {
 		return nil, err
 	}
@@ -416,7 +422,7 @@ func (m *RuntimeManager) verifyUpdateIdleWithRecovery(ctx context.Context, nativ
 		runtimes = append(runtimes, runtime)
 	}
 	m.mu.RUnlock()
-	proofs := make(map[string]map[string]string)
+	proofs := make(map[string]nativeUpdateProof)
 	for _, runtime := range runtimes {
 		if runtime.client == nil {
 			continue
@@ -424,11 +430,12 @@ func (m *RuntimeManager) verifyUpdateIdleWithRecovery(ctx context.Context, nativ
 		if err := runtimeRPCUpdateError(runtime.client.UpdateSafety()); err != nil {
 			return nil, err
 		}
-		verified, err := verifyRuntimeUpdateIdle(ctx, runtime.client, nativeQueues[runtime.runtime.ID], candidates[runtime.runtime.ID])
+		check := checks[runtime.runtime.ID]
+		verified, err := verifyRuntimeUpdateIdle(ctx, runtime.client, check, m.cfg.AgentKind)
 		if err != nil {
 			return nil, err
 		}
-		proofs[runtime.runtime.ID] = verified
+		proofs[runtime.runtime.ID] = nativeUpdateProof{failed: verified, disconnected: check.disconnected}
 		if err := runtimeRPCUpdateError(runtime.client.UpdateSafety()); err != nil {
 			return nil, err
 		}

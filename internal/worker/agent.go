@@ -763,7 +763,8 @@ func (s *sessionActor) run() {
 				close(snapshot.processed)
 			}
 		case reply := <-s.updateChecks:
-			reply <- updateSessionIdle(s.session) && len(s.queue) == 0 && s.activeCommand == nil && !s.awaitingTurnStart && len(s.pending) == 0 && len(s.eventQueue) == 0 && len(s.requestQueue) == 0
+			reply <- updateSessionIdle(s.session) && len(s.queue) == 0 && s.activeCommand == nil && !s.awaitingTurnStart &&
+				len(s.pending) == 0 && len(s.asyncQuestions) == 0 && len(s.eventQueue) == 0 && len(s.requestQueue) == 0
 		case request := <-s.commands:
 			s.command(request)
 		case request := <-s.webCommands:

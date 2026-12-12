@@ -345,7 +345,7 @@ func (s *Server) serve() {
 			result = map[string]any{"data": threads}
 		case "thread/loaded/list":
 			s.mu.Lock()
-			loaded := append([]string(nil), s.loaded...)
+			loaded := append([]string{}, s.loaded...)
 			s.mu.Unlock()
 			result = map[string]any{"data": loaded}
 		}

@@ -548,6 +548,18 @@ new native activity arriving. A lost connection with only known read-only reques
 can also recover this way. Native prompt queues are checked explicitly, including
 queues observed on threads outside the gateway's workspace list. These checks
 run when preparing an update, without extra history polling.
+
+Starting with v0.8.1, if an attachment loses its connection after observing
+an active thread, the worker remembers the thread and any known turn IDs.
+Before updating it checks the runtime for the exact completed, failed or
+interrupted turns, including older turns if the conversation has moved on.
+It reads only lifecycle metadata. It also checks queues, background work,
+pending input and the latest thread states with new commands paused.
+Missing evidence or activity during verification defers the update. A lost
+reply to a modifying request still requires independent confirmation.
+If an older process already discarded those IDs, use the one-time controlled
+upgrade below after confirming that all work has finished.
+
 Active turns, pending questions, unconfirmed modifying RPCs,
 and unsupported asynchronous operations still block a restart; an idle snapshot
 alone cannot prove those operations finished. Deferred-update logs include the

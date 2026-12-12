@@ -35,7 +35,7 @@ func TestNativeActivityCurrentProtocolInformationalNotifications(t *testing.T) {
 
 func TestNativeActivityCurrentProtocolReadOnlyRequests(t *testing.T) {
 	for _, method := range []string{
-		"thread/attachment/list", "memory/status", "plugin/share/list", "remoteControl/pairing/status",
+		"account/bedrock/checkGovCloudRequirements", "modelProvider/list", "thread/attachment/list", "memory/status", "plugin/share/list", "remoteControl/pairing/status",
 		"thread/goal/get",
 		"remoteControl/client/list", "userVerification/status", "externalAgentConfig/detect",
 		"externalAgentConfig/import/readHistories", "getConversationSummary", "gitDiffToRemote",
@@ -125,7 +125,7 @@ func TestNativeActivityHardUncertaintyRetainsFirstSafeDiagnostic(t *testing.T) {
 }
 
 func TestNativeActivityDisconnectedReadOnlyRequestCanBeReverified(t *testing.T) {
-	for _, method := range []string{"config/read", "thread/read", "thread/list", "thread/goal/get", "thread/queue/list", "model/list"} {
+	for _, method := range []string{"config/read", "thread/read", "thread/list", "thread/goal/get", "thread/queue/list", "model/list", "modelProvider/list", "account/bedrock/checkGovCloudRequirements"} {
 		t.Run(method, func(t *testing.T) {
 			var activity nativeActivity
 			message, _ := json.Marshal(map[string]any{"id": 1, "method": method, "params": map[string]any{"threadId": "thread"}})
@@ -145,7 +145,7 @@ func TestNativeActivityDisconnectedReadOnlyRequestCanBeReverified(t *testing.T) 
 }
 
 func TestNativeActivityDisconnectedMutationsStillRequireAcknowledgement(t *testing.T) {
-	for _, method := range []string{"turn/start", "thread/queue/add", "thread/name/set", "config/value/write", "fs/writeFile", "command/exec", "process/spawn", "future/start", "account/read", "getAuthStatus"} {
+	for _, method := range []string{"turn/start", "thread/queue/add", "thread/name/set", "config/value/write", "modelProvider/config/write", "modelProvider/default/set", "fs/writeFile", "command/exec", "process/spawn", "future/start", "account/read", "account/bedrock/setup", "getAuthStatus"} {
 		t.Run(method, func(t *testing.T) {
 			var activity nativeActivity
 			message, _ := json.Marshal(map[string]any{"id": 1, "method": method, "params": map[string]any{"threadId": "thread", "processHandle": "process"}})

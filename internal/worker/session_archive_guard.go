@@ -21,10 +21,11 @@ type archiveAdmission struct {
 }
 
 type nativeArchiveFence struct {
-	project    string
-	defaultCWD string
-	known      map[string]bool
-	threads    map[string]bool
+	project      string
+	defaultCWD   string
+	known        map[string]bool
+	threads      map[string]bool
+	disconnected map[nativeTurn]struct{}
 }
 
 func archiveThreadTree(job sessionArchiveJob) map[string]bool {
@@ -257,6 +258,12 @@ func (p *attachmentProxy) checkArchiveIdleLocked(fence *nativeArchiveFence) erro
 	if p.closed || p.uncertain {
 		return archiveBusy("Native project activity cannot be verified.")
 	}
+	for key := range p.disconnected {
+		_, checked := fence.disconnected[key]
+		if !fence.known[key.thread] || (fence.threads[key.thread] && !checked) {
+			return archiveBusy("A disconnected native session needs fresh verification.")
+		}
+	}
 	for session := range p.sessions {
 		activity := &session.activity
 		if activity.uncertain || len(activity.processes) > 0 {
@@ -387,6 +394,19 @@ func (a *Agent) projectArchiveGuard(ctx context.Context, command protocol.Comman
 				}
 			}
 		}
+		// The initial project fence is still in place. Check any lost turn
+		// completions while their history is available, before archiving it.
+		// The usual per-project queue, terminal and idle checks still apply.
+		if target.proxy != nil {
+			fence.disconnected = target.proxy.disconnectedToVerify()
+			for key := range fence.disconnected {
+				if !fence.threads[key.thread] {
+					delete(fence.disconnected, key)
+				} else if key.turn != "" && target.client.VerifyTurnCompletions(ctx, key.thread, []string{key.turn}) != nil {
+					return fail(archiveBusy("A disconnected project turn has not been confirmed complete."))
+				}
+			}
+		}
 		a.manager.mu.Lock()
 		a.manager.archiveScopes[command.ID][target.runtime.ID] = fence
 		a.manager.mu.Unlock()
@@ -481,7 +501,13 @@ func (a *Agent) projectArchiveGuard(ctx context.Context, command protocol.Comman
 	for _, target := range targets {
 		if target.proxy != nil {
 			target.proxy.mu.Lock()
-			err = target.proxy.checkArchiveIdleLocked(target.proxy.archiveFences[command.ID])
+			fence := target.proxy.archiveFences[command.ID]
+			err = target.proxy.checkArchiveIdleLocked(fence)
+			if err == nil {
+				for key := range fence.disconnected {
+					delete(target.proxy.disconnected, key)
+				}
+			}
 			target.proxy.mu.Unlock()
 			if err != nil {
 				return fail(err)

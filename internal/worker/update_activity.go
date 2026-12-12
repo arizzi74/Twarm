@@ -65,6 +65,10 @@ func (a *nativeActivity) settledError() error {
 	}
 }
 
+// A detached thread can be checked independently. A missing mutation reply,
+// process exit, hook, approval or compaction completion cannot.
+var errDisconnectedThreads = errors.New("worker update: disconnected native threads need fresh verification")
+
 // A lost metadata read cannot create background work. Dropping its unanswered
 // RPC after the transport closes is safe only when the proxy separately fences
 // admission and verifies fresh runtime state. Mutating requests, including
@@ -78,7 +82,18 @@ func (a *nativeActivity) disconnectedError() error {
 			return errors.New("worker update: native CLI requests are still in flight")
 		}
 	}
+	if len(a.approvals) == 0 && len(a.compact) == 0 && len(a.processes) == 0 && len(a.hooks) == 0 &&
+		(len(a.threads) != 0 || len(a.turns) != 0) {
+		return errDisconnectedThreads
+	}
 	return a.acceptedWorkError()
+}
+
+// A read-only client can observe an active thread without subscribing to its
+// completion. Don't keep an abandoned reader waiting forever for that event.
+// Continue draining accepted turns and all outstanding RPCs on a live backend.
+func (a *nativeActivity) drained() bool {
+	return a.idle() || (len(a.requests) == 0 && len(a.turns) == len(a.snapshotTurns) && a.disconnectedError() == errDisconnectedThreads)
 }
 
 func (a *nativeActivity) acceptedWorkError() error {
@@ -717,9 +732,9 @@ func nativeReadOnlyRequest(method string) bool {
 	switch method {
 	case "server/diagnostics", "thread/list", "thread/loaded/list", "thread/read", "thread/turns/list", "thread/items/list", "thread/search", "thread/searchOccurrences", "thread/timeline/list",
 		"thread/goal/get", "thread/status/read", "thread/skills/list", "thread/mcp/status", "thread/attachment/list", "thread/queue/list", "thread/backgroundTerminals/list", "memory/status",
-		"model/list", "modelProvider/capabilities/read", "collaborationMode/list", "experimentalFeature/list", "permissionProfile/list",
+		"model/list", "modelProvider/list", "modelProvider/capabilities/read", "collaborationMode/list", "experimentalFeature/list", "permissionProfile/list",
 		"config/read", "configRequirements/read", "skills/list", "hooks/list", "plugin/list", "plugin/search", "plugin/installed", "plugin/read", "plugin/skill/read", "plugin/share/list",
-		"app/list", "app/read", "app/installed", "mcpServerStatus/list", "mcpServer/resource/read", "account/rateLimits/read", "account/usage/read", "account/workspaceMessages/read",
+		"app/list", "app/read", "app/installed", "mcpServerStatus/list", "mcpServer/resource/read", "account/bedrock/checkGovCloudRequirements", "account/rateLimits/read", "account/usage/read", "account/workspaceMessages/read",
 		"project/list", "project/read", "threadSection/list", "fs/readFile", "fs/getMetadata", "fs/readDirectory", "environment/info", "environment/status",
 		"remoteControl/status/read", "remoteControl/pairing/status", "remoteControl/client/list", "userVerification/status", "externalAgentConfig/detect", "externalAgentConfig/import/readHistories",
 		"getConversationSummary", "gitDiffToRemote", "thread/realtime/listVoices", "windowsSandbox/readiness", "fuzzyFileSearch", "currentTime/read":
@@ -735,10 +750,10 @@ func nativeSynchronousRequest(method string) bool {
 		"thread/name/set", "thread/metadata/update", "thread/section/move", "thread/settings/update", "thread/memoryMode/set", "thread/readState/update", "thread/goal/get", "thread/status/read", "thread/skills/list", "thread/mcp/status", "thread/mcp/update", "thread/goal/clear", "thread/attachment/list", "memory/status",
 		"thread/archive", "thread/unarchive", "thread/delete", "thread/unsubscribe", "thread/inject_items", "thread/queue/list", "thread/queue/delete", "thread/queue/reorder",
 		"thread/backgroundTerminals/list", "thread/backgroundTerminals/clean", "thread/backgroundTerminals/terminate", "turn/interrupt", "turn/settings/update",
-		"model/list", "modelProvider/capabilities/read", "collaborationMode/list", "experimentalFeature/list", "permissionProfile/list", "experimentalFeature/enablement/set",
+		"model/list", "modelProvider/list", "modelProvider/capabilities/read", "collaborationMode/list", "experimentalFeature/list", "permissionProfile/list", "experimentalFeature/enablement/set",
 		"config/read", "config/value/write", "config/batchWrite", "configRequirements/read", "config/mcpServer/reload", "skills/list", "skills/config/write", "skills/extraRoots/set", "hooks/list",
 		"plugin/list", "plugin/search", "plugin/installed", "plugin/read", "plugin/skill/read", "plugin/share/list", "app/list", "app/read", "app/installed", "mcpServerStatus/list", "mcpServer/resource/read",
-		"account/read", "account/rateLimits/read", "account/usage/read", "account/workspaceMessages/read", "account/login/cancel", "account/logout", "account/rateLimitResetCredit/consume",
+		"account/read", "account/bedrock/checkGovCloudRequirements", "account/rateLimits/read", "account/usage/read", "account/workspaceMessages/read", "account/login/cancel", "account/logout", "account/rateLimitResetCredit/consume",
 		"project/list", "project/read", "project/create", "project/update", "project/move", "project/delete", "threadSection/list", "threadSection/create", "threadSection/update", "threadSection/delete",
 		"fs/readFile", "fs/writeFile", "fs/createDirectory", "fs/getMetadata", "fs/readDirectory", "fs/remove", "fs/copy", "fs/watch", "fs/unwatch",
 		"command/exec", "command/exec/write", "command/exec/resize", "command/exec/terminate", "process/writeStdin", "process/kill", "process/resizePty",

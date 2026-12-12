@@ -805,15 +805,23 @@ func (c *Client) LoadedThreads(ctx context.Context, cursor string, limit int) (T
 
 func (c *Client) listThreads(ctx context.Context, method string, params map[string]any) (ThreadPage, error) {
 	if method == "thread/loaded/list" {
-		var reply struct {
-			Data       []string `json:"data"`
-			NextCursor string   `json:"nextCursor"`
-		}
-		if err := c.request(ctx, method, params, &reply, false); err != nil {
+		var raw json.RawMessage
+		if err := c.request(ctx, method, params, &raw, false); err != nil {
 			return ThreadPage{}, err
 		}
-		page := ThreadPage{NextCursor: reply.NextCursor}
-		for _, id := range reply.Data {
+		// Update and archive checks rely on the absence of a loaded thread.
+		// Missing or ambiguous inventory is not an explicit empty list.
+		reply, ok := uniqueJSONObject(raw)
+		var ids []string
+		var page ThreadPage
+		if !ok || json.Unmarshal(reply["data"], &ids) != nil || ids == nil ||
+			(reply["nextCursor"] != nil && json.Unmarshal(reply["nextCursor"], &page.NextCursor) != nil) {
+			return ThreadPage{}, errors.New("thread/loaded/list returned an invalid state page")
+		}
+		for _, id := range ids {
+			if strings.TrimSpace(id) == "" {
+				return ThreadPage{}, errors.New("thread/loaded/list omitted thread identity")
+			}
 			page.Threads = append(page.Threads, Thread{ID: id})
 		}
 		return page, nil
