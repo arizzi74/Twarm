@@ -19,7 +19,7 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
   for (const file of ['webui-commands.js','webui-command-ui.js']) await page.addScriptTag({content:fs.readFileSync(path.join(assets,file),'utf8')});
   await page.evaluate(() => {
    window.calls=[];window.nativeCalls=[];window.failRestart=false;
-   window.state={authenticated:true,generation:1,selected:{session_id:'session-a'},connected:false,loading:true,turn:'active-turn'};
+   window.state={authenticated:true,user:{is_admin:false},generation:1,selected:{session_id:'session-a'},connected:false,loading:true,turn:'active-turn'};
    window.commandUI=window.CodexCommandUI.create({state:window.state,isClaude:()=>true,composerHidden:()=>false,saveDraft:()=>{},updateControls:()=>{},cancelGatewayCommand:()=>{},rpc:(...args)=>{window.nativeCalls.push(args);throw new Error('Restart must never call the model');},gatewayCommand:async(name,options)=>{
     window.calls.push({name,options});
     if(options.prepare)return {restart:{session_id:'session-a',worker_id:'pi',worker_name:'Raspberry Pi <img src=x onerror="window.injected=true">',runtime_id:'claude',generation:7}};
@@ -30,6 +30,11 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
   });
   const run = args => page.evaluate(args => window.commandUI.handle('/tgrestartworker'+(args?' '+args:'')),args||'');
   const button = page.getByRole('button',{name:'Restart worker',exact:true});
+  await run();
+  await page.getByText('Your account does not have permission to use this command.',{exact:true}).waitFor();
+  assert.equal(await button.count(),0);
+  assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+  await page.evaluate(()=>{window.state.user={is_admin:true};});
   // Available during an active turn or a broken native connection; safe Cancel.
   await run();await button.waitFor();
   assert.match(await page.locator('#command-content').innerText(),/Raspberry Pi.*ALL sessions/s);

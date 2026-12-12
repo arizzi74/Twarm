@@ -15,12 +15,16 @@ const assets=process.env.WEBUI_ASSETS||path.resolve(__dirname,'../internal/admin
   for(const file of ['webui-commands.js','webui-command-ui.js'])await page.addScriptTag({content:fs.readFileSync(path.join(assets,file),'utf8')});
   await page.evaluate(()=>{
    window.calls=[];window.failMCP=false;
-   window.state={authenticated:true,generation:1,selected:{session_id:'claude-session',codex_thread_id:'native-thread'},connected:true,loading:false,turn:'running-turn'};
+   window.state={authenticated:true,user:{is_admin:false},generation:1,selected:{session_id:'claude-session',codex_thread_id:'native-thread'},connected:true,loading:false,turn:'running-turn'};
    window.commandUI=window.CodexCommandUI.create({state:window.state,isClaude:()=>true,agentLabel:()=> 'Claude Code',composerHidden:()=>false,saveDraft:()=>{},updateControls:()=>{},cancelGatewayCommand:()=>{},applyResult:async()=>{},rpc:async(method,params)=>{
     window.calls.push({method,params});if(window.failMCP)throw new Error('MCP request was not confirmed. Run /mcp to check status.');
     return {text:'Claude Code MCP servers\n• playwright <img src=x onerror="window.injected=true"> — connected · 12 tools'};
    }});
   });
+  await page.evaluate(()=>window.commandUI.handle('/mcp disable playwright'));
+  await page.getByText('Your account does not have permission to use this command.',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+  await page.evaluate(()=>{window.state.user={is_admin:true};});
   for(const args of ['', 'verbose','disable playwright','reconnect all','enable playwright']){
    await page.evaluate(args=>window.commandUI.handle('/mcp'+(args?' '+args:'')),args);
    await page.waitForFunction(()=>!window.commandUI.pending);
