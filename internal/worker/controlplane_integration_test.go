@@ -115,6 +115,7 @@ func TestControlPlaneWorkerOutboxSurvivesGatewayRestartIntegration(t *testing.T)
 		}
 	}
 	targetThread := a.ThreadID
+	allowControlPlaneQuestionBroadcast(t, store, a)
 
 	// Selection and a normal Telegram message travel through the actual webhook.
 	selectControlSession(t, gw, tg, 10001, runtimeID, 1)
@@ -386,7 +387,7 @@ func startControlGateway(t *testing.T, store *registry.Store, telegram gateway.T
 	go func() { defer run.done.Done(); _ = gateway.NewDispatcher(store, hub, log).Run(ctx) }()
 	go func() {
 		defer run.done.Done()
-		_ = gateway.NewSender(store, telegram, log, gateway.SenderOptions{BotID: "bot", OwnerID: 7}).Run(ctx)
+		_ = gateway.NewSender(store, telegram, log, gateway.SenderOptions{BotID: "bot", OwnerID: 7, AllowedChatIDs: []int64{9}}).Run(ctx)
 	}()
 	return run
 }

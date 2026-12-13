@@ -155,6 +155,29 @@ func (e sessionModeControl) assertBinding(t *testing.T, thread string) {
 	}
 }
 
+// The webhook fixture uses a group chat. Give each tested session an
+// owner-private source so questions can reach that chat via explicit broadcast.
+func allowControlPlaneQuestionBroadcast(t *testing.T, store *registry.Store, sessions ...protocol.Session) {
+	t.Helper()
+	ctx := t.Context()
+	for i, session := range sessions {
+		id := "question-source-" + session.ThreadID
+		now := time.Now().UTC()
+		if err := store.SaveTelegramBotRecord(ctx, registry.TelegramBotRecord{
+			ID: id, TelegramID: 100 + int64(i), OwnerID: 7, Username: id,
+			Enabled: true, EncryptedCredentials: []byte("fixture"), CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.SetWebUITelegramBot(ctx, uuid.MustParse(session.ID), id); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetTelegramBotBroadcastQuestions(ctx, id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Follow both already-running sessions through the actual webhook, worker
 // transport and sender. The user's active selection is independent of replies
 // to background questions and explicitly addressed multisession prompts.
@@ -200,6 +223,7 @@ func TestControlPlaneSessionFocusQuestionsAndMultisessionIntegration(t *testing.
 		return e.telegram.wasDeleted(secondA) && e.telegram.countText("Beta latest progress") == 2
 	})
 
+	allowControlPlaneQuestionBroadcast(t, e.registry, a)
 	if err := e.codex.Request("item/tool/requestUserInput", 91, map[string]any{"threadId": a.ThreadID, "turnId": turnA, "itemId": "question-alpha", "isBlocking": true, "questions": []map[string]any{{"id": "choice", "header": "Choice", "question": "Alpha needs an answer while Beta stays selected"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -215,6 +239,9 @@ func TestControlPlaneSessionFocusQuestionsAndMultisessionIntegration(t *testing.
 		return false
 	})
 	e.assertBinding(t, b.ThreadID)
+	if _, err := e.registry.SetWebUITelegramBot(e.ctx, uuid.MustParse(a.ID), ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.codex.Emit("item/completed", map[string]any{"threadId": a.ThreadID, "turnId": turnA, "item": map[string]any{"id": "alpha-final", "type": "agentMessage", "status": "completed", "phase": "final_answer", "text": "Alpha's hidden final response"}}); err != nil {
 		t.Fatal(err)
 	}

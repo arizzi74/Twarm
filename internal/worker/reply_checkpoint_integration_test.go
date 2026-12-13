@@ -41,6 +41,7 @@ func TestControlPlaneReplyWaitsForQuestionCheckpoint(t *testing.T) {
 	var release sync.Once
 	defer release.Do(func() { close(gate.release) })
 	a, b := e.sessions["thread-alpha"], e.sessions["thread-beta"]
+	allowControlPlaneQuestionBroadcast(t, e.registry, b)
 	selectControlSession(t, e.gw, e.telegram, 100, e.runtime, 2)
 	e.prompt(t, 102, "Start Beta")
 	var turn string

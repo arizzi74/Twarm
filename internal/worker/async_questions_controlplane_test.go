@@ -20,6 +20,7 @@ func TestControlPlaneAsyncQuestionsAcrossSessions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newSessionModeControl(t)
 			a, b := e.sessions["thread-alpha"], e.sessions["thread-beta"]
+			allowControlPlaneQuestionBroadcast(t, e.registry, b)
 			selectControlSession(t, e.gw, e.telegram, 100, e.runtime, 2)
 			e.prompt(t, 102, "Start Beta work")
 			var turn string
@@ -124,6 +125,7 @@ func TestControlPlaneAsyncQuestionsAcrossSessions(t *testing.T) {
 func TestControlPlaneAsyncQuestionSupersession(t *testing.T) {
 	e := newSessionModeControl(t)
 	a, b := e.sessions["thread-alpha"], e.sessions["thread-beta"]
+	allowControlPlaneQuestionBroadcast(t, e.registry, a, b)
 	selectControlSession(t, e.gw, e.telegram, 200, e.runtime, 2)
 	e.prompt(t, 202, "Start Beta work")
 	var turn string

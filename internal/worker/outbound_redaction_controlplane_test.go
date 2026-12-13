@@ -14,6 +14,7 @@ func TestControlPlaneRedactedQuestionChoicePreservesNativeValue(t *testing.T) {
 		cfg.Name, cfg.Runtimes[0].Name = "PRIVATE_WORKER", "PRIVATE_RUNTIME"
 	})
 	session := e.sessions["thread-beta"]
+	allowControlPlaneQuestionBroadcast(t, e.registry, session)
 	selectControlSession(t, e.gw, e.telegram, 300, e.runtime, 2)
 	e.prompt(t, 302, "Start work")
 	var turn string
