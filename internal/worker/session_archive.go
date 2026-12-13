@@ -552,26 +552,8 @@ func (a *Agent) runArchiveJob(c protocol.Command, job *sessionArchiveJob) (proto
 	if err := sessionarchive.CheckVersionCompatibilityContext(ctx, restoredManifest.CodexVersion, runtime.CodexVersion); err != nil {
 		return protocol.Result{}, err
 	}
-	archivedIDs, err := client.ArchivedThreadIDs(ctx)
-	if err != nil {
+	if err := unarchiveSessionTree(ctx, client, *job); err != nil {
 		return protocol.Result{}, err
-	}
-	archivedSet := map[string]bool{}
-	for _, id := range archivedIDs {
-		archivedSet[id] = true
-	}
-	threadTree := archiveThreadTree(*job)
-	for id := range threadTree {
-		if id != job.Session.ThreadID && archivedSet[id] {
-			if err := client.UnarchiveThread(ctx, id); err != nil {
-				return protocol.Result{}, err
-			}
-		}
-	}
-	if archivedSet[job.Session.ThreadID] {
-		if err := client.UnarchiveThread(ctx, job.Session.ThreadID); err != nil {
-			return protocol.Result{}, err
-		}
 	}
 	thread, err := client.ResumeThread(ctx, job.Session.ThreadID, codexadapter.ThreadOptions{})
 	if err != nil {
@@ -598,6 +580,38 @@ func (a *Agent) runArchiveJob(c protocol.Command, job *sessionArchiveJob) (proto
 		return protocol.Result{}, err
 	}
 	return protocol.Result{Session: &saved, Text: "Original Codex session restored and resumed. The archive was kept.", SessionArchive: &protocol.SessionArchiveResult{Phase: "completed", ArchiveDirectory: job.Directory, Archive: &entry}}, nil
+}
+
+func unarchiveSessionTree(ctx context.Context, client *codexadapter.Client, job sessionArchiveJob) error {
+	pending := archiveThreadTree(job)
+	for len(pending) > 0 {
+		ids, err := client.ArchivedThreadIDs(ctx)
+		if err != nil {
+			return err
+		}
+		archived := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			archived[id] = true
+		}
+		var next string
+		for id := range pending {
+			if !archived[id] {
+				delete(pending, id)
+			} else if next == "" || id == job.Session.ThreadID {
+				next = id
+			}
+		}
+		if next == "" {
+			return nil
+		}
+		if err := client.UnarchiveThread(ctx, next); err != nil {
+			return err
+		}
+		delete(pending, next)
+		// Codex can unarchive descendants with their parent. Refresh the
+		// inventory before sending another mutation for the same tree.
+	}
+	return nil
 }
 
 // Rename the verified source to an adjacent private tombstone before removal.

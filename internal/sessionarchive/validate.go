@@ -29,6 +29,12 @@ var nativeSchemaFingerprints = map[string]map[string]string{
 		"queue_1.sqlite":    "a8d391824fc26b21cc7ea4a547b30a64ea42da392491de183ce3f7aee553b7b2",
 		"memories_1.sqlite": "caae05f24d3219b5a2fccc6ed3ca15766ce11ae604de5b86cc939f54f4b7d674",
 	},
+	"0.177.4": {
+		"state_5.sqlite":    "406b88e68e1844ee0ede984f128f255600a47cd836c4f3781de4c3f06df064ef",
+		"goals_1.sqlite":    "21a58c68564e332b540dc8714a738577b773a89ec813180a2948d74c0ab439dc",
+		"queue_1.sqlite":    "a8d391824fc26b21cc7ea4a547b30a64ea42da392491de183ce3f7aee553b7b2",
+		"memories_1.sqlite": "caae05f24d3219b5a2fccc6ed3ca15766ce11ae604de5b86cc939f54f4b7d674",
+	},
 }
 
 func validateNativeSnapshot(ctx context.Context, stage string, m Manifest) error {
@@ -160,6 +166,9 @@ func validateNativeSnapshot(ctx context.Context, stage string, m Manifest) error
 			case "thread_spawn_edges":
 				query += " WHERE parent_thread_id NOT IN (" + marks + ") OR child_thread_id NOT IN (" + marks + ")"
 				values = append(append([]any{}, args...), args...)
+			case "session_model_ids":
+				query += " WHERE session_id NOT IN (" + marks + ")"
+				values = args
 			case "projects":
 				query += " WHERE id NOT IN (SELECT project_id FROM threads WHERE project_id IS NOT NULL)"
 			case "project_roots":

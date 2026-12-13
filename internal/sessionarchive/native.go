@@ -552,6 +552,9 @@ func snapshotDB(ctx context.Context, source, target string, ids []string, o Expo
 		case "thread_spawn_edges":
 			where = " WHERE parent_thread_id IN (" + marks + ") AND child_thread_id IN (" + marks + ")"
 			queryArgs = append(append([]any{}, args...), args...)
+		case "session_model_ids":
+			where = " WHERE session_id IN (" + marks + ")"
+			queryArgs = args
 		case "thread_sections":
 			where = " WHERE id IN (SELECT thread_section_id FROM threads WHERE id IN (" + marks + "))"
 			queryArgs = args

@@ -269,7 +269,7 @@ func repairDB(ctx context.Context, before, after, target string, apply bool, ids
 		if err != nil {
 			return err
 		}
-		scoped := table == "threads" || table == "thread_spawn_edges"
+		scoped := table == "threads" || table == "thread_spawn_edges" || table == "session_model_ids"
 		for _, col := range cols {
 			scoped = scoped || col == "thread_id"
 		}
@@ -284,6 +284,9 @@ func repairDB(ctx context.Context, before, after, target string, apply bool, ids
 		where := "thread_id IN (" + marks + ")"
 		if table == "threads" {
 			where = "id IN (" + marks + ")"
+		}
+		if table == "session_model_ids" {
+			where = "session_id IN (" + marks + ")"
 		}
 		if table == "thread_spawn_edges" {
 			where = "parent_thread_id IN (" + marks + ") OR child_thread_id IN (" + marks + ")"

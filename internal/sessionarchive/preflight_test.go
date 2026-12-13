@@ -195,6 +195,22 @@ func TestPreflightErrorsDoNotExposeNativeDiagnostics(t *testing.T) {
 	}
 }
 
+func TestPreflightRejectsUnrecognizedTurnMetadataSchema(t *testing.T) {
+	home := t.TempDir()
+	db, err := openDB(filepath.Join(home, "turn_metadata_1.sqlite"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("CREATE TABLE unexpected_data (key TEXT PRIMARY KEY)")
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inspectNativeSchemas(t.Context(), home); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("unrecognized turn metadata database accepted: %v", err)
+	}
+}
+
 func TestPreflightRejectsExecutableReportingAnotherVersion(t *testing.T) {
 	binary, logPath := verificationFixtureBinary(t, Manifest{CodexVersion: "0.163.0"}, verificationFault{}, false)
 	_, err := Preflight(t.Context(), PreflightOptions{CodexBinary: binary, CodexVersion: "0.169.0", SQLiteHome: t.TempDir()})

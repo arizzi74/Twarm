@@ -1,5 +1,5 @@
-// Native archive compatibility uses the exact validated Codex 0.163.0 and
-// 0.165.0 schema profiles, with matching source and target versions. New native
+// Native archive compatibility uses exact validated Codex schema profiles,
+// with matching source and target versions. New native
 // versions require a request-scoped Preflight proof: the installed binary must
 // preserve synthetic legacy and paginated conversations across isolated
 // export/restore and restart. Only successful, in-memory proofs are cached,

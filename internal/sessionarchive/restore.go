@@ -305,7 +305,7 @@ func compareNativeRows(ctx context.Context, source, target string, ids []string)
 		return fmt.Errorf("%w: native metadata missing", ErrConflict)
 	}
 	defer dst.Close()
-	for _, table := range []string{"threads", "thread_dynamic_tools", "thread_spawn_edges", "thread_attachments", "thread_goals", "thread_goal_continuation_deferrals", "thread_read_receipts"} {
+	for _, table := range []string{"threads", "thread_dynamic_tools", "thread_spawn_edges", "thread_attachments", "thread_goals", "thread_goal_continuation_deferrals", "thread_read_receipts", "session_model_ids"} {
 		if !tableExists(ctx, src, table) {
 			continue
 		}
@@ -367,6 +367,9 @@ func compareNativeRows(ctx context.Context, source, target string, ids []string)
 		where := "thread_id IN (" + marks + ")"
 		if table == "threads" {
 			where = "id IN (" + marks + ")"
+		}
+		if table == "session_model_ids" {
+			where = "session_id IN (" + marks + ")"
 		}
 		if table == "thread_spawn_edges" {
 			where = "parent_thread_id IN (" + marks + ") OR child_thread_id IN (" + marks + ")"

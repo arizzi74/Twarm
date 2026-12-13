@@ -140,8 +140,8 @@ existing project/native session can be reused; different existing data causes a
 conflict instead of being overwritten. The archive remains available after
 restoring. A compatible worker and an allowed original project path are
 required. Before archiving or restoring, the worker compares the live database
-schemas with the validated **Codex 0.163.0 and 0.165.0 storage layouts**. New
-Codex versions can pass automatically when they use one of those exact layouts
+schemas with validated storage layouts, including those from **Codex 0.163.0,
+0.165.0 and 0.177.4**. New Codex versions can pass when they use a validated layout
 and an isolated compatibility check succeeds. The check creates synthetic legacy
 and paginated conversations, archives them, deletes their temporary source, and
 verifies that both user and assistant messages can be read after restoring and

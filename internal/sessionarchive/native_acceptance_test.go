@@ -266,6 +266,15 @@ func TestNativeContinuedTurnPreservesCompactionToolsAttachmentsAndDescendants(t 
 				db.Close()
 				t.Fatal(err)
 			}
+			modelIDs := tableExists(ctx, db, "session_model_ids")
+			if modelIDs {
+				for _, id := range []string{o.ThreadID, uuid.NewString()} {
+					if _, err := db.Exec("INSERT INTO session_model_ids(session_id,kind,external_key,ordinal,initial_state) VALUES(?,?,?,0,?)", id, "archive-proof", "fixture-key", "fixture-state"); err != nil {
+						db.Close()
+						t.Fatal(err)
+					}
+				}
+			}
 			attachment := filepath.Join(root, "proof-attachment.txt")
 			if err := os.WriteFile(attachment, []byte("attachment-content-nonce"), 0600); err != nil {
 				db.Close()
@@ -359,6 +368,14 @@ func TestNativeContinuedTurnPreservesCompactionToolsAttachmentsAndDescendants(t 
 				t.Fatalf("attachment payload lost: %q %v", b, err)
 			}
 			db.QueryRow("SELECT count(*) FROM thread_spawn_edges WHERE parent_thread_id=? AND child_thread_id=?", o.ThreadID, child).Scan(&edges)
+			if modelIDs {
+				var selected, unrelated int
+				err := db.QueryRow("SELECT count(*) FILTER (WHERE session_id=?),count(*) FILTER (WHERE session_id<>?) FROM session_model_ids WHERE kind=?", o.ThreadID, o.ThreadID, "archive-proof").Scan(&selected, &unrelated)
+				if err != nil || selected != 1 || (retained && unrelated != 1) || (!retained && unrelated != 0) {
+					db.Close()
+					t.Fatalf("model ID scope differs after restore: selected=%d unrelated=%d error=%v", selected, unrelated, err)
+				}
+			}
 			db.Close()
 			if edges != 1 {
 				t.Fatal("descendant metadata lost")
@@ -370,6 +387,15 @@ func TestNativeContinuedTurnPreservesCompactionToolsAttachmentsAndDescendants(t 
 				}
 				if retained && pass == 0 {
 					for _, id := range []string{o.ThreadID, child} {
+						all, err := scanRollouts(ctx, home)
+						if err != nil {
+							client.close()
+							t.Fatal(err)
+						}
+						// Newer runtimes unarchive descendants with their parent.
+						if id != o.ThreadID && all[id] != nil && within(filepath.Join(home, "sessions"), all[id].path) {
+							continue
+						}
 						if err := client.call("thread/unarchive", map[string]any{"threadId": id}, nil); err != nil {
 							client.close()
 							t.Fatal(err)

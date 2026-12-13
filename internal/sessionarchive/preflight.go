@@ -224,6 +224,20 @@ func inspectNativeSchemas(ctx context.Context, home string) (map[string]string, 
 		allowed[name] = true
 	}
 	for _, entry := range entries {
+		if entry.Name() == "turn_metadata_1.sqlite" {
+			// Codex derives this index from saved rollouts. It can contain
+			// unrelated turns and is excluded from archive snapshots.
+			db, err := openDB(filepath.Join(home, entry.Name()), true)
+			if err != nil {
+				return nil, err
+			}
+			fingerprint, _, err := nativeSchemaFingerprint(ctx, db)
+			db.Close()
+			if err != nil || fingerprint != "5e90c66cccf5df0a5de29f70e2b28ab020975a825babe0658110e3c769b46d9c" {
+				return nil, &CompatibilityError{Reason: SchemaChanged}
+			}
+			continue
+		}
 		if strings.HasSuffix(entry.Name(), ".sqlite") && !allowed[entry.Name()] {
 			return nil, &CompatibilityError{Reason: SchemaChanged}
 		}
@@ -260,7 +274,7 @@ func schemasMatch(observed, expected map[string]string) bool {
 }
 
 func matchSchemaProfile(observed map[string]string) (map[string]string, error) {
-	for _, version := range []string{"0.165.0", "0.163.0"} {
+	for _, version := range []string{"0.177.4", "0.165.0", "0.163.0"} {
 		if schemas := nativeSchemaFingerprints[version]; schemasMatch(observed, schemas) {
 			return schemas, nil
 		}

@@ -122,8 +122,9 @@ func TestNativeSelfContainedVersionAndSchemaGuards(t *testing.T) {
 }
 
 func TestNativeSelfContainedOlderSessionMetadataOnNewRuntime(t *testing.T) {
-	if os.Getenv("CODEX_NATIVE_ARCHIVE_TEST") != "1" || os.Getenv("CODEX_NATIVE_ARCHIVE_VERSION") != "0.165.0" {
-		t.Skip("requires exact native 0.165 proof")
+	version := os.Getenv("CODEX_NATIVE_ARCHIVE_VERSION")
+	if os.Getenv("CODEX_NATIVE_ARCHIVE_TEST") != "1" || (version != "0.165.0" && version != "0.177.4") {
+		t.Skip("requires exact native 0.165.0 or 0.177.4 proof")
 	}
 	for _, mode := range []string{"legacy", "paginated"} {
 		t.Run(mode, func(t *testing.T) {
@@ -147,7 +148,7 @@ func TestNativeSelfContainedOlderSessionMetadataOnNewRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 			m, err := Export(t.Context(), o)
-			if err != nil || m.CodexVersion != "0.165.0" {
+			if err != nil || m.CodexVersion != version {
 				t.Fatalf("historical metadata changed current snapshot version: %#v %v", m, err)
 			}
 			if err := os.RemoveAll(o.CodexHome); err != nil {
@@ -157,7 +158,7 @@ func TestNativeSelfContainedOlderSessionMetadataOnNewRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 			if proof, err := Verify(t.Context(), m.ArchivePath, VerifyOptions{CodexBinary: os.Getenv("CODEX_REAL_BINARY")}); err != nil || !proof.VerifiedSelfContained {
-				t.Fatalf("older-origin session failed native0.165 restore/restart: %v", err)
+				t.Fatalf("older-origin session failed native %s restore/restart: %v", version, err)
 			}
 		})
 	}
