@@ -108,15 +108,22 @@ type webUIHistoryPosition struct {
 	created      time.Time
 }
 type webUIHistoryCache struct {
-	mu        sync.Mutex
-	snapshots map[string]*webUIHistorySnapshot
-	cursors   map[string]webUIHistoryPosition
-	bytes     int
+	mu          sync.Mutex
+	snapshots   map[string]*webUIHistorySnapshot
+	cursors     map[string]webUIHistoryPosition
+	bytes       int
+	active      map[webUIHistoryScope]*webUIActivePreview
+	activeBytes int
 }
 
 func (c *webUIHistoryCache) forgetSession(runtimeID, threadID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for scope := range c.active {
+		if scope.Runtime == runtimeID && scope.Thread == threadID {
+			c.dropActiveLocked(scope)
+		}
+	}
 	for id, snapshot := range c.snapshots {
 		if snapshot.scope.Runtime == runtimeID && snapshot.scope.Thread == threadID {
 			c.bytes -= snapshot.bytes
@@ -300,7 +307,7 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 	if history.Limit < 1 || history.Limit > 20 || (history.Direction != "asc" && history.Direction != "desc") || len(history.Cursor) > 4096 {
 		return nil, validationError("Invalid bounded conversation request.")
 	}
-	scope := webUIHistoryScope{Runtime: runtime.ID, Generation: runtime.Generation, Thread: s.session.ThreadID}
+	scope := s.historyScope()
 	cache := &s.agent.webHistory
 	if history.conversation {
 		cache = &s.agent.webConversation
@@ -347,8 +354,19 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 				break
 			}
 			turn := metadata.Data[0]
+			target := webUIToolTarget{turn: turn.ID, cursor: position.nativeCursor, direction: history.Direction}
+			var preview *webUIActivePreview
 			if webUIHistoryTerminal(turn.Status) {
+				cache.finishActive(scope, turn.ID)
 				snapshot = cache.completed(scope, turn.ID)
+			} else if !history.conversation && s.agent.cfg.AgentKind != "claude" && s.session.ActiveTurnID == turn.ID {
+				if ready, _ := s.agent.manager.webUIObserverState(runtime, client, scope.Thread); ready {
+					preview = cache.activePreview(scope, turn.ID, true)
+					snapshot, err = preview.freeze(cache, scope, turn, target)
+					if err != nil {
+						return nil, err
+					}
+				}
 			}
 			if snapshot == nil {
 				if source == nil {
@@ -375,9 +393,13 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 				if err != nil {
 					return nil, err
 				}
-				snapshot, err = cache.insertFrom(scope, turn, fingerprints, webUIToolTarget{turn: turn.ID, cursor: position.nativeCursor, direction: history.Direction})
+				snapshot, err = cache.insertFrom(scope, turn, fingerprints, target)
 				if err != nil {
 					return nil, err
+				}
+				if preview != nil {
+					cache.seedActive(scope, preview, snapshot)
+					s.historySeedBacklog = len(s.eventQueue)
 				}
 			}
 			position.snapshot = snapshot.id

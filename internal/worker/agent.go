@@ -674,6 +674,7 @@ type sessionActor struct {
 	webCommands                     chan webUIActorCommand
 	snapshots                       chan actorSnapshot
 	eventQueue                      chan actorEvent
+	historySeedBacklog              int
 	requestQueue                    chan actorRequest
 	queue                           []protocol.Command
 	pending                         map[string]pendingRequest
@@ -693,6 +694,15 @@ type sessionActor struct {
 
 func (s *sessionActor) runtimeEvents() chan actorEvent     { return s.eventQueue }
 func (s *sessionActor) runtimeRequests() chan actorRequest { return s.requestQueue }
+
+func (s *sessionActor) handleRuntimeEvent(event actorEvent) {
+	if event.generation == s.runtime.Generation {
+		s.event(event.event)
+	}
+	if s.historySeedBacklog > 0 {
+		s.historySeedBacklog--
+	}
+}
 
 func (s *sessionActor) run() {
 	s.recoverAsyncQuestions()
@@ -718,6 +728,7 @@ func (s *sessionActor) run() {
 			// model selection. Never replace confirmed preferences with it.
 			snapshot.session.Settings = currentSessionSettings(snapshot.session.Settings, previous.Settings, snapshot.runtime.Generation)
 			if snapshot.runtime.Generation > s.runtime.Generation || snapshot.runtime.State == "failed" || snapshot.runtime.State == "stopped" {
+				s.agent.webHistory.dropActive(s.historyScope(), "")
 				s.runtime = snapshot.runtime
 				s.session = snapshot.session
 				s.pending = map[string]pendingRequest{}
@@ -752,6 +763,9 @@ func (s *sessionActor) run() {
 					}
 				}
 			}
+			if s.session.Archived || s.session.Deleted || (!s.session.Loaded && previous.Loaded) {
+				s.agent.webHistory.dropActive(s.historyScope(), "")
+			}
 			current := s.session
 			previous.UpdatedAt, current.UpdatedAt = time.Time{}, time.Time{}
 			if !reflect.DeepEqual(previous, current) {
@@ -774,6 +788,13 @@ func (s *sessionActor) run() {
 				continue
 			}
 			if request.history != nil {
+				if request.history.tool == nil && !request.history.conversation && s.agent.cfg.AgentKind != "claude" {
+					// select can choose a reopen ahead of observer notifications
+					// queued while detached. Drain only the already queued prefix.
+					for range len(s.eventQueue) {
+						s.handleRuntimeEvent(<-s.eventQueue)
+					}
+				}
 				history, err := s.webUIHistory(request)
 				request.reply <- webUICommandReply{history: history, err: err}
 				continue
@@ -786,9 +807,7 @@ func (s *sessionActor) run() {
 			result, err := s.webUICommand(request)
 			request.reply <- webUICommandReply{result: result, err: err}
 		case event := <-s.eventQueue:
-			if event.generation == s.runtime.Generation {
-				s.event(event.event)
-			}
+			s.handleRuntimeEvent(event)
 		case request := <-s.requestQueue:
 			if request.generation == s.runtime.Generation {
 				s.request(request.request)
@@ -1199,6 +1218,7 @@ func (s *sessionActor) event(event codexadapter.Event) {
 	if s.session.Deleted {
 		return
 	}
+	s.observeWebUIHistory(event)
 	if event.Kind == "thread_deleted" {
 		s.deleted()
 		return

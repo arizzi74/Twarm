@@ -45,7 +45,7 @@ func (s *Store) SetTelegramBotBroadcastQuestions(ctx context.Context, id string,
 // definition. Groups, topics and other users never select the source bot. Old
 // databases may contain multiple owner-private connections; the first bot ID
 // wins deterministically, and only that bot's preference can broaden delivery.
-// Bot records may be absent for legacy callers, as in ordinary Telegram routing.
+// Without an eligible source, no bot receives automatic questions or approvals.
 func telegramQuestionBotAllowedSQL(session, destinationBot string) string {
 	return `(EXISTS(SELECT 1 FROM sessions question_session
         JOIN workers question_worker ON question_worker.worker_id=question_session.worker_id AND question_worker.enabled=1
@@ -59,7 +59,7 @@ func telegramQuestionBotAllowedSQL(session, destinationBot string) string {
             LEFT JOIN telegram_bot_question_preferences preference ON preference.bot_id=bot.bot_id
             WHERE binding.session_id=` + session + ` AND ` + telegramOwnerPrivateBindingSQL("bot", "binding") + `
               AND ` + webUITelegramBotAvailableSQL + telegramChatAllowedSQL("bot.bot_id", "bot.owner_id") + `
-            ORDER BY bot.bot_id LIMIT 1),1)=1)`
+            ORDER BY bot.bot_id LIMIT 1),0)=1)`
 }
 
 // Partial-answer broadcasts have no initiating user; direct replies and manual

@@ -38,7 +38,7 @@
     command('debug-config', 'Inspect effective settings and their sources', 'worker', '', { aliases: ['debug_config'] }),
     command('title', 'Set or restore the browser tab title', 'local', '[title|reset]'),
     command('statusline', 'Show or hide the browser status line', 'local', '[on|off]'),
-    command('theme', 'Choose the browser color theme', 'local', '[dark|light|system]'),
+    command('theme', 'Choose the Web UI theme for your account', 'local', '[dark|light|system]'),
     command('tui', 'Show browser display controls and keyboard shortcuts', 'local'),
     command('skills', 'List the skills available to this workspace', 'worker'),
     command('skill', 'List or run a Claude Code skill', 'worker', '[name] [arguments]', { source: 'claude' }),

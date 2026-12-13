@@ -29,9 +29,29 @@ type crossBotQuestions struct {
 	sender                      *Sender
 	mu                          sync.Mutex
 	apis                        map[string]*questionSyncAPI
+	owners                      map[string]int64
 }
 
-func newCrossBotQuestions(t *testing.T, ownerPrivate ...bool) *crossBotQuestions {
+// Shared-question tests use one private chat and one independent chat
+// with colliding message IDs. The source must explicitly opt in.
+type questionBotSetup int
+
+const (
+	groupSelectionsOnly questionBotSetup = iota
+	privateAndGroupSelections
+	broadcastFromFirst
+	broadcastFromSecond
+)
+
+func saveQuestionBot(t *testing.T, store *registry.Store, bot string, id, owner int64) {
+	t.Helper()
+	now := time.Now().UTC()
+	if err := store.SaveTelegramBotRecord(t.Context(), registry.TelegramBotRecord{ID: bot, TelegramID: id, OwnerID: owner, Username: bot + "_bot", Enabled: true, EncryptedCredentials: []byte("test-only"), CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newCrossBotQuestions(t *testing.T, setup questionBotSetup) *crossBotQuestions {
 	t.Helper()
 	ctx := t.Context()
 	env := &crossBotQuestions{t: t, store: testRegistry(t), connection: uuid.New(), runtime: uuid.New(), first: uuid.New(), second: uuid.New(), apis: make(map[string]*questionSyncAPI)}
@@ -83,20 +103,33 @@ func newCrossBotQuestions(t *testing.T, ownerPrivate ...bool) *crossBotQuestions
 	}))
 	t.Cleanup(server.Close)
 	resolver := &routingResolver{bots: make(map[string]routingBot)}
-	privateConnections := len(ownerPrivate) > 0 && ownerPrivate[0]
+	env.owners = map[string]int64{"first": 10, "second": 10}
+	var source string
+	switch setup {
+	case broadcastFromFirst:
+		source = "first"
+	case broadcastFromSecond:
+		source = "second"
+	}
+	if source != "" {
+		env.owners[source] = 20
+	}
 	for index, bot := range []string{"first", "second"} {
 		env.apis[bot] = &questionSyncAPI{live: make(map[int64]SendMessage)}
-		now := time.Now().UTC()
-		if err := env.store.SaveTelegramBotRecord(ctx, registry.TelegramBotRecord{ID: bot, TelegramID: int64(index + 1), OwnerID: 10, Username: bot + "_bot", Enabled: true, EncryptedCredentials: []byte("test-only"), CreatedAt: now, UpdatedAt: now}); err != nil {
-			t.Fatal(err)
+		owner := env.owners[bot]
+		saveQuestionBot(t, env.store, bot, int64(index+1), owner)
+		if bot == source {
+			if err := env.store.SetTelegramBotBroadcastQuestions(ctx, bot, true); err != nil {
+				t.Fatal(err)
+			}
 		}
 		api := NewTelegramClient(bot)
 		api.endpoint, api.http = server.URL, server.Client()
 		allowedChats := []int64{20}
-		if privateConnections {
+		if setup == privateAndGroupSelections {
 			allowedChats = []int64{10, 20}
 		}
-		resolver.bots[bot] = routingBot{cfg: config.GatewayConfig{Secrets: config.BotSecrets{WLID: 10}, AllowedChatIDs: allowedChats}, api: api}
+		resolver.bots[bot] = routingBot{cfg: config.GatewayConfig{Secrets: config.BotSecrets{WLID: owner}, AllowedChatIDs: allowedChats}, api: api}
 	}
 	env.sender = NewSender(env.store, nil, nil, SenderOptions{BotResolver: resolver})
 	for _, session := range []uuid.UUID{env.first, env.second} {
@@ -104,11 +137,11 @@ func newCrossBotQuestions(t *testing.T, ownerPrivate ...bool) *crossBotQuestions
 	}
 	for index, bot := range []string{"first", "second"} {
 		selected := []uuid.UUID{env.first, env.second}[index]
-		result, err := env.store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: bot, UpdateID: 1, UserID: 10, ChatID: 20, Action: "select", Target: selected.String()})
+		result, err := env.store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: bot, UpdateID: 1, UserID: env.owners[bot], ChatID: 20, Action: "select", Target: selected.String()})
 		if err != nil || result.ErrorCode != "" {
 			t.Fatalf("select %s: %+v %v", bot, result, err)
 		}
-		if privateConnections {
+		if setup == privateAndGroupSelections {
 			if _, err := env.store.SetWebUITelegramBot(ctx, selected, bot); err != nil {
 				t.Fatalf("connect owner-private %s: %v", bot, err)
 			}
@@ -148,10 +181,15 @@ func TestConnectedQuestionBotControlsRenderedDeliveryAndAllCopiesSettle(t *testi
 		{name: "connected default off", connected: true, want: []string{"first/10", "first/20"}},
 		{name: "recipient opt in cannot broaden", connected: true, recipientFlag: true, want: []string{"first/10", "first/20"}},
 		{name: "source opt in broadcasts to recipient default off", connected: true, sourceFlag: true, want: []string{"first/10", "first/20", "second/10", "second/20"}},
-		{name: "unconnected session broadcasts by default", want: []string{"first/20", "second/20"}},
+		{name: "unconnected session sends no notifications"},
+		{name: "unconnected session ignores opt in", sourceFlag: true, recipientFlag: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := newCrossBotQuestions(t, tc.connected)
+			setup := groupSelectionsOnly
+			if tc.connected {
+				setup = privateAndGroupSelections
+			}
+			env := newCrossBotQuestions(t, setup)
 			ctx := t.Context()
 			for bot, enabled := range map[string]bool{"first": tc.sourceFlag, "second": tc.recipientFlag} {
 				if enabled {
@@ -179,6 +217,14 @@ func TestConnectedQuestionBotControlsRenderedDeliveryAndAllCopiesSettle(t *testi
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("rendered question destinations=%v, want %v", got, tc.want)
 			}
+			if !tc.connected {
+				pending, err := env.store.ListPendingQuestions(ctx, "second", 10, 20, 0, 0)
+				if err != nil || len(pending.Requests) != 1 || pending.Requests[0].Approval.ID != approval.ID {
+					t.Fatalf("manual lookup lost unbound question: %+v %v", pending, err)
+				}
+				env.assertSelections()
+				return
+			}
 			// Copies delivered while broadcast was enabled must settle even
 			// after it is disabled, and remain answerable from the other bot.
 			if tc.sourceFlag {
@@ -205,7 +251,7 @@ func TestConnectedQuestionBotControlsRenderedDeliveryAndAllCopiesSettle(t *testi
 }
 
 func TestConnectedQuestionNativePartialUsesCurrentSourcePreference(t *testing.T) {
-	env := newCrossBotQuestions(t, true)
+	env := newCrossBotQuestions(t, privateAndGroupSelections)
 	ctx := t.Context()
 	if err := env.store.SetTelegramBotBroadcastQuestions(ctx, "first", true); err != nil {
 		t.Fatal(err)
@@ -242,7 +288,7 @@ func TestConnectedQuestionNativePartialUsesCurrentSourcePreference(t *testing.T)
 }
 
 func TestConnectedQuestionQueuedBroadcastStopsBeforeSend(t *testing.T) {
-	env := newCrossBotQuestions(t, true)
+	env := newCrossBotQuestions(t, privateAndGroupSelections)
 	ctx := t.Context()
 	if err := env.store.SetTelegramBotBroadcastQuestions(ctx, "first", true); err != nil {
 		t.Fatal(err)
@@ -338,7 +384,7 @@ func (e *crossBotQuestions) assertSelections() {
 	e.t.Helper()
 	for index, bot := range []string{"first", "second"} {
 		want := []uuid.UUID{e.first, e.second}[index]
-		result, err := e.store.AcceptTelegram(e.t.Context(), registry.IncomingUpdate{BotID: bot, UpdateID: 100, UserID: 10, ChatID: 20, Action: "status"})
+		result, err := e.store.AcceptTelegram(e.t.Context(), registry.IncomingUpdate{BotID: bot, UpdateID: 100, UserID: e.owners[bot], ChatID: 20, Action: "status"})
 		if err != nil || result.SessionID != want.String() {
 			e.t.Fatalf("%s selection changed: %+v %v", bot, result, err)
 		}
@@ -346,7 +392,7 @@ func (e *crossBotQuestions) assertSelections() {
 }
 
 func TestSharedQuestionsAdvanceAndEditEveryBotWithoutChangingSelections(t *testing.T) {
-	env := newCrossBotQuestions(t)
+	env := newCrossBotQuestions(t, broadcastFromFirst)
 	ctx := t.Context()
 	approval := protocol.Approval{ID: uuid.NewString(), RequestID: "async:shared", ThreadID: env.first.String(), Type: "user_input", Async: true, Questions: []protocol.Question{{ID: "choice", Prompt: "Which option?", Options: []string{"One", "Two"}}, {ID: "details", Prompt: "Any details?"}}}
 	env.emit(env.first, "user_input_requested", approval)
@@ -365,10 +411,10 @@ func TestSharedQuestionsAdvanceAndEditEveryBotWithoutChangingSelections(t *testi
 		}
 	}
 	// The other bot's old controls cannot replace an accepted partial answer.
-	if result, err := env.store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "first", UpdateID: 2, UserID: 10, ChatID: 20, CallbackToken: stale, CallbackMessageID: 2}); err != nil || result.ErrorCode == "" {
+	if result, err := env.store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "first", UpdateID: 2, UserID: env.owners["first"], ChatID: 20, CallbackToken: stale, CallbackMessageID: 2}); err != nil || result.ErrorCode == "" {
 		t.Fatalf("stale other-bot choice replaced the answer: %+v %v", result, err)
 	}
-	answer = registry.IncomingUpdate{BotID: "first", UpdateID: 3, UserID: 10, ChatID: 20, Action: "text", ReplyToMessageID: 3, Text: "Keep the current setting.\nMore details here."}
+	answer = registry.IncomingUpdate{BotID: "first", UpdateID: 3, UserID: env.owners["first"], ChatID: 20, Action: "text", ReplyToMessageID: 3, Text: "Keep the current setting.\nMore details here."}
 	if result, err := env.store.AcceptTelegram(ctx, answer); err != nil || result.CommandID == "" || result.SessionID != env.first.String() {
 		t.Fatalf("free-text answer: %+v %v", result, err)
 	}
@@ -376,7 +422,7 @@ func TestSharedQuestionsAdvanceAndEditEveryBotWithoutChangingSelections(t *testi
 	for _, bot := range []string{"first", "second"} {
 		env.assertAnswer(bot, 2, "Which option?", "One")
 		env.assertAnswer(bot, 3, "Any details?", answer.Text)
-		page, err := env.store.ListPendingQuestions(ctx, bot, 10, 20, 0, 0)
+		page, err := env.store.ListPendingQuestions(ctx, bot, env.owners[bot], 20, 0, 0)
 		if err != nil || len(page.Requests) != 0 {
 			t.Fatalf("%s still lists answered request: %+v %v", bot, page, err)
 		}
@@ -389,7 +435,7 @@ func TestSharedQuestionsAdvanceAndEditEveryBotWithoutChangingSelections(t *testi
 }
 
 func TestNativePartialQuestionAnswersAdvanceEveryBot(t *testing.T) {
-	env := newCrossBotQuestions(t)
+	env := newCrossBotQuestions(t, broadcastFromSecond)
 	approval := protocol.Approval{ID: uuid.NewString(), RequestID: "async:native-shared", ThreadID: env.second.String(), Type: "user_input", Async: true, Questions: []protocol.Question{{ID: "first", Prompt: "First question?"}, {ID: "second", Prompt: "Second question?"}}}
 	env.emit(env.second, "user_input_requested", approval)
 	env.flush()
@@ -422,7 +468,7 @@ func TestNativePartialQuestionAnswersAdvanceEveryBot(t *testing.T) {
 func TestSharedQuestionAnswerEditsCopyCheckpointedAfterAnswer(t *testing.T) {
 	for _, source := range []string{"telegram", "terminal"} {
 		t.Run(source, func(t *testing.T) {
-			env := newCrossBotQuestions(t)
+			env := newCrossBotQuestions(t, broadcastFromSecond)
 			ctx := t.Context()
 			approval := protocol.Approval{ID: uuid.NewString(), RequestID: "async:late-shared", ThreadID: env.second.String(), Type: "user_input", Async: true, Questions: []protocol.Question{{ID: "question", Prompt: "Keep this setting?"}}}
 			env.emit(env.second, "user_input_requested", approval)

@@ -44,7 +44,7 @@ func TestAsyncQuestionEventsReachAllKnownContextsWithoutPausingTurn(t *testing.T
 	}
 	other := uuid.New()
 	insertRouteSession(t, env, other, "other-thread", "")
-	acceptModeUpdate(t, env, 1, "select", env.session.String(), "")
+	bindQuestionBot(t, env, 20, env.session)
 	// An idle selected session and a disconnected topic must still receive a
 	// question from another session, independently of multisession mode.
 	for i, action := range []string{"select", "disconnect"} {
@@ -100,7 +100,7 @@ func TestAsyncQuestionDeliverySurvivesProgressReplacementAndFinal(t *testing.T) 
 			name = "sent"
 		}
 		t.Run(name, func(t *testing.T) {
-			env := progressEnv(t)
+			env := newBoundQuestionEnv(t)
 			ctx := context.Background()
 			progressEvent(t, env, 2, "turn_started", "turn-one", "")
 			progressEvent(t, env, 3, "agent_progress_message", "turn-one", "")

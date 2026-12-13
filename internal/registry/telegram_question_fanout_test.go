@@ -10,11 +10,18 @@ import (
 func TestTelegramPartialQuestionAnswerFanoutRespectsBotDestinations(t *testing.T) {
 	for _, tc := range []struct {
 		name, answer, next string
-		fanout             bool
-	}{{"advance current question", "first", "second", true}, {"answer later question", "third", "first", false}} {
+		bound, fanout      bool
+	}{
+		{"advance current question", "first", "second", true, true},
+		{"answer later question", "third", "first", true, false},
+		{"unbound manual reply", "first", "second", false, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := newHistoryTestEnv(t)
+			env := newEventTestEnv(t)
 			ctx := t.Context()
+			if err := env.store.IngestEvent(ctx, env.worker, env.connection, env.discovery(t)); err != nil {
+				t.Fatal(err)
+			}
 			approval := insertPendingQuestion(t, env, env.session, "", true,
 				protocol.Question{ID: "first", Prompt: "First?"},
 				protocol.Question{ID: "second", Prompt: "Second?"},
@@ -42,8 +49,31 @@ func TestTelegramPartialQuestionAnswerFanoutRespectsBotDestinations(t *testing.T
 			if err := env.store.ApplyTelegramChatAllowlist(ctx, "disallowed", []int64{30}); err != nil {
 				t.Fatal(err)
 			}
+			if err := env.store.SetTelegramBotBroadcastQuestions(ctx, "bot", true); err != nil {
+				t.Fatal(err)
+			}
 			answer := telegramUpdate(env, 2)
-			answer.Action, answer.Target, answer.QuestionID, answer.Text = "input", approval.String(), tc.answer, "Answer"
+			answer.Text = "Answer"
+			if tc.bound {
+				if _, err := env.store.SetWebUITelegramBot(ctx, env.session, "bot"); err != nil {
+					t.Fatal(err)
+				}
+				answer.ChatID = answer.UserID
+				answer.Action, answer.Target, answer.QuestionID = "input", approval.String(), tc.answer
+			} else {
+				// Without a selection the user explicitly opens a pending
+				// question through /tgquestions and replies to that message.
+				open := telegramUpdate(env, 1)
+				open.CallbackToken = pendingQuestionCallback(t, env, env.session, approval, "question_open", "", "")
+				prompt, err := env.store.AcceptTelegram(ctx, open)
+				if err != nil || prompt.View != "input_prompt" || prompt.QuestionID != tc.answer {
+					t.Fatalf("manual request: %+v %v", prompt, err)
+				}
+				answer.Action, answer.ReplyToMessageID = "text", 101
+				if err := env.store.RecordBotInputRoute(ctx, answer.BotID, answer.ChatID, answer.ReplyToMessageID, env.session, "", approval, prompt.QuestionID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			result, err := env.store.AcceptTelegram(ctx, answer)
 			if err != nil || result.View != "input_pending" || result.QuestionID != tc.next {
 				t.Fatalf("partial answer: %+v %v", result, err)

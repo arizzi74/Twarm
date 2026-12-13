@@ -20,13 +20,22 @@ func TestReplyBeforeQuestionCheckpointRetriesWithoutChangingSelectedSession(t *t
 	}
 	other := uuid.New()
 	insertRouteSession(t, env, other, "thread-b", "")
+	bindQuestionBot(t, env, 10, other)
 	approval := protocol.Approval{ID: uuid.NewString(), RequestID: "async:reply-race", ThreadID: "thread-b", TurnID: "old-turn", Type: "input", Async: true, Questions: []protocol.Question{{ID: "q", Prompt: "Which platform?"}}}
 	data, _ := json.Marshal(approval)
 	event := protocol.Event{ID: uuid.NewString(), Seq: 2, WorkerID: env.worker.String(), RuntimeID: env.runtime.String(), RuntimeGeneration: 1, SessionID: other.String(), Kind: "user_input_requested", Data: data, OccurredAt: time.Now().UTC()}
 	if err := env.store.IngestEvent(ctx, env.worker, env.connection, event); err != nil {
 		t.Fatal(err)
 	}
-	question := claimProgress(t, env.store, 1)[0]
+	var question Delivery
+	for _, row := range claimProgress(t, env.store, 2) {
+		if row.ChatID == 20 {
+			question = row
+		}
+	}
+	if question.ID == "" {
+		t.Fatal("missing group question")
+	}
 	if _, err := env.store.PrepareDeliveryChunks(ctx, question.ID, []json.RawMessage{json.RawMessage(`{"text":"Which platform?"}`)}); err != nil {
 		t.Fatal(err)
 	}

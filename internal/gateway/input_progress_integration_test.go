@@ -17,7 +17,7 @@ func TestAnsweredQuestionDelayedNativeEchoKeepsProgressAtBottom(t *testing.T) {
 	for _, async := range []bool{true, false} {
 		for _, shared := range []bool{true, false} {
 			t.Run(fmt.Sprintf("async=%t/shared-session=%t", async, shared), func(t *testing.T) {
-				env := newCrossBotQuestions(t)
+				env := newCrossBotQuestions(t, broadcastFromFirst)
 				ctx := t.Context()
 				if shared {
 					selected, err := env.store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "second", UpdateID: 2, UserID: 10, ChatID: 20, Action: "select", Target: env.first.String()})

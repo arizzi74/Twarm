@@ -215,6 +215,7 @@ func TestTelegramCrossSessionQuestionRepliesPreserveSelectionIntegration(t *test
 	other := uuid.New()
 	insertRouteSession(t, env, other, "thread-b", "")
 	acceptModeUpdate(t, env, 1, "select", other.String(), "")
+	bindQuestionBot(t, env, 10, env.session)
 	progressEvent(t, env, 2, "turn_started", "turn-question", "")
 	approval := protocol.Approval{ID: uuid.NewString(), RequestID: "ask", ThreadID: "thread-1", TurnID: "turn-question", Type: "user_input", Questions: []protocol.Question{{ID: "q", Prompt: "Which option?"}}}
 	data, _ := json.Marshal(approval)
@@ -223,11 +224,16 @@ func TestTelegramCrossSessionQuestionRepliesPreserveSelectionIntegration(t *test
 		t.Fatal(err)
 	}
 	got := sessionModeDeliveries(t, env.store)
-	if len(got) != 1 || got[0].Kind != "user_input_requested" {
-		t.Fatalf("question not delivered: %+v", got)
+	if len(got) != 2 {
+		t.Fatalf("expected owner and group questions: %+v", got)
 	}
-	if suppress, err := env.store.SuppressTelegramDelivery(ctx, got[0].ID); err != nil || suppress {
-		t.Fatalf("question suppressed %v %v", suppress, err)
+	for _, row := range got {
+		if row.Kind != "user_input_requested" {
+			t.Fatalf("unexpected delivery: %+v", row)
+		}
+		if suppress, err := env.store.SuppressTelegramDelivery(ctx, row.ID); err != nil || suppress {
+			t.Fatalf("question suppressed %v %v", suppress, err)
+		}
 	}
 	if err := env.store.RecordBotInputRoute(ctx, "bot", 20, 77, env.session, "turn-question", uuid.MustParse(approval.ID), "q"); err != nil {
 		t.Fatal(err)
@@ -240,12 +246,12 @@ func TestTelegramCrossSessionQuestionRepliesPreserveSelectionIntegration(t *test
 		t.Fatalf("question reply %+v %v", accepted, err)
 	}
 	var binding string
-	if err := env.store.pool.QueryRow(ctx, `SELECT session_id FROM telegram_bindings`).Scan(&binding); err != nil || binding != other.String() {
+	if err := env.store.pool.QueryRow(ctx, `SELECT session_id FROM telegram_bindings WHERE bot_id='bot' AND user_id=10 AND chat_id=20`).Scan(&binding); err != nil || binding != other.String() {
 		t.Fatalf("question changed binding %s %v", binding, err)
 	}
 }
 
-func TestTelegramQuestionsReachDisconnectedKnownChatIntegration(t *testing.T) {
+func TestTelegramUnboundQuestionsRequireManualLookupIntegration(t *testing.T) {
 	env := newEventTestEnv(t)
 	ctx := context.Background()
 	if err := env.store.IngestEvent(ctx, env.worker, env.connection, env.discovery(t)); err != nil {
@@ -260,12 +266,12 @@ func TestTelegramQuestionsReachDisconnectedKnownChatIntegration(t *testing.T) {
 	if err := env.store.IngestEvent(ctx, env.worker, env.connection, event); err != nil {
 		t.Fatal(err)
 	}
-	got := sessionModeDeliveries(t, env.store)
-	if len(got) != 1 || got[0].Kind != "user_input_requested" {
-		t.Fatalf("question not delivered: %+v", got)
+	if got := sessionModeDeliveries(t, env.store); len(got) != 0 {
+		t.Fatalf("unbound question delivered: %+v", got)
 	}
-	if suppress, err := env.store.SuppressTelegramDelivery(ctx, got[0].ID); err != nil || suppress {
-		t.Fatalf("disconnected question suppressed %v %v", suppress, err)
+	page, err := env.store.ListPendingQuestions(ctx, "bot", 10, 20, 0, 0)
+	if err != nil || len(page.Requests) != 1 || page.Requests[0].Approval.ID != approval.ID {
+		t.Fatalf("manual requests unavailable: %+v %v", page, err)
 	}
 }
 

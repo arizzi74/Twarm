@@ -13,6 +13,28 @@ import (
 const questionSourceBot = "a-source"
 const questionOtherBot = "b-destination"
 
+// A group selection alone does not attach a bot to a session. Fixtures that
+// exercise actual notifications need an enabled bot and its owner's selection.
+func bindQuestionBot(t *testing.T, env eventTestEnv, owner int64, session uuid.UUID) {
+	t.Helper()
+	bot := telegramBotRecordForTest("bot", true)
+	bot.OwnerID = owner
+	if err := env.store.SaveTelegramBotRecord(t.Context(), bot); err != nil {
+		t.Fatal(err)
+	}
+	insertQuestionBinding(t, env, IncomingUpdate{BotID: bot.ID, UserID: owner, ChatID: owner}, session)
+}
+
+func newBoundQuestionEnv(t *testing.T) eventTestEnv {
+	t.Helper()
+	env := newEventTestEnv(t)
+	if err := env.store.IngestEvent(t.Context(), env.worker, env.connection, env.discovery(t)); err != nil {
+		t.Fatal(err)
+	}
+	bindQuestionBot(t, env, 20, env.session)
+	return env
+}
+
 func questionRoutingEnv(t *testing.T, connected bool) eventTestEnv {
 	t.Helper()
 	env := newEventTestEnv(t)
@@ -97,15 +119,21 @@ func TestTelegramQuestionSourceBotControlsAutomaticBroadcast(t *testing.T) {
 		for _, tc := range []struct {
 			name                             string
 			connected, sourceFlag, otherFlag bool
-			other                            bool
+			other, multiSession              bool
 		}{
 			{name: "connected default off", connected: true},
 			{name: "recipient opt in cannot broaden", connected: true, otherFlag: true},
 			{name: "source opt in includes recipient default off", connected: true, sourceFlag: true, other: true},
-			{name: "no connection keeps all bot fallback", other: true},
+			{name: "no connection"},
+			{name: "no connection even with broadcast and multisession", sourceFlag: true, otherFlag: true, multiSession: true},
 		} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				env := questionRoutingEnv(t, tc.connected)
+				if tc.multiSession {
+					if _, err := env.store.pool.Exec(t.Context(), `UPDATE telegram_chat_modes SET multi_session=1`); err != nil {
+						t.Fatal(err)
+					}
+				}
 				for id, flag := range map[string]bool{questionSourceBot: tc.sourceFlag, questionOtherBot: tc.otherFlag} {
 					if flag {
 						if err := env.store.SetTelegramBotBroadcastQuestions(t.Context(), id, true); err != nil {
@@ -118,9 +146,12 @@ func TestTelegramQuestionSourceBotControlsAutomaticBroadcast(t *testing.T) {
 					approval.Type, approval.Questions = "command", nil
 				}
 				event := asyncQuestionEvent(t, env, 2, 1, kind, approval)
-				want := []string{"a-source/20/0", "a-source/30/3"}
+				if _, err := env.store.PendingApproval(t.Context(), uuid.MustParse(approval.ID)); err != nil {
+					t.Fatalf("request should remain pending regardless of routing: %v", err)
+				}
+				var want []string
 				if tc.connected {
-					want = append(want, "a-source/10/0")
+					want = []string{"a-source/10/0", "a-source/20/0", "a-source/30/3"}
 				}
 				if tc.other {
 					want = append(want, "b-destination/20/0")
@@ -140,32 +171,27 @@ func TestTelegramQuestionSourceBotControlsAutomaticBroadcast(t *testing.T) {
 	}
 }
 
-func TestTelegramQuestionUnusablePrivateConnectionKeepsFallback(t *testing.T) {
+func TestTelegramQuestionUnusablePrivateConnectionDoesNotBroadcast(t *testing.T) {
 	for _, reason := range []string{"missing", "disabled", "retired", "owner chat disallowed", "different user", "topic", "archived selection", "revoked selection worker"} {
 		t.Run(reason, func(t *testing.T) {
 			env := questionRoutingEnv(t, true)
 			ctx := t.Context()
-			want := []string{"a-source/20/0", "a-source/30/3", "b-destination/20/0"}
 			query := ""
 			switch reason {
 			case "missing":
 				query = `DELETE FROM telegram_bindings WHERE bot_id='a-source' AND chat_id=10`
 			case "disabled":
 				query = `UPDATE telegram_bots SET enabled=0 WHERE bot_id='a-source'`
-				want = []string{"b-destination/20/0"}
 			case "retired":
 				query = `INSERT INTO telegram_bot_retirements(bot_id) VALUES('a-source')`
-				want = []string{"b-destination/20/0"}
 			case "owner chat disallowed":
 				if err := env.store.ApplyTelegramChatAllowlist(ctx, questionSourceBot, []int64{20, 30}); err != nil {
 					t.Fatal(err)
 				}
 			case "different user":
 				query = `UPDATE telegram_bindings SET user_id=11 WHERE bot_id='a-source' AND chat_id=10`
-				want = append(want, "a-source/10/0")
 			case "topic":
 				query = `UPDATE telegram_bindings SET message_thread_id=1 WHERE bot_id='a-source' AND chat_id=10`
-				want = append(want, "a-source/10/1")
 			case "archived selection", "revoked selection worker":
 				other := env
 				if reason == "revoked selection worker" {
@@ -193,7 +219,7 @@ func TestTelegramQuestionUnusablePrivateConnectionKeepsFallback(t *testing.T) {
 				}
 			}
 			event := asyncQuestionEvent(t, env, 2, 1, "user_input_requested", questionRoutingApproval())
-			assertQuestionRoutingTargets(t, env, event, want...)
+			assertQuestionRoutingTargets(t, env, event)
 		})
 	}
 }
@@ -214,7 +240,7 @@ func TestTelegramQuestionLegacyDuplicatePrivateConnectionsChooseFirstBot(t *test
 }
 
 func TestTelegramAutomaticQuestionQueueRevalidatesPolicy(t *testing.T) {
-	for _, change := range []string{"broadcast off", "different connected bot", "worker revoked", "session archived"} {
+	for _, change := range []string{"broadcast off", "disconnected", "different connected bot", "worker revoked", "session archived"} {
 		t.Run(change, func(t *testing.T) {
 			env := questionRoutingEnv(t, true)
 			ctx := t.Context()
@@ -236,6 +262,15 @@ func TestTelegramAutomaticQuestionQueueRevalidatesPolicy(t *testing.T) {
 			case "broadcast off":
 				if err := env.store.SetTelegramBotBroadcastQuestions(ctx, questionSourceBot, false); err != nil {
 					t.Fatal(err)
+				}
+			case "disconnected":
+				if _, err := env.store.SetWebUITelegramBot(ctx, env.session, ""); err != nil {
+					t.Fatal(err)
+				}
+				for _, delivery := range claimed {
+					if suppressed, err := env.store.SuppressTelegramDelivery(ctx, delivery.ID); err != nil || !suppressed {
+						t.Fatalf("unbound session still sends to %s: %v %v", delivery.BotID, suppressed, err)
+					}
 				}
 			case "different connected bot":
 				if _, err := env.store.SetWebUITelegramBot(ctx, env.session, questionOtherBot); err != nil {
@@ -264,6 +299,9 @@ func TestTelegramAutomaticQuestionQueueRevalidatesPolicy(t *testing.T) {
 			}
 			if _, err := env.store.ClaimDeliveries(ctx, 100); err != nil {
 				t.Fatal(err)
+			}
+			if change == "disconnected" {
+				assertQuestionRoutingTargets(t, env, event)
 			}
 			var status string
 			var revoked bool
@@ -294,7 +332,7 @@ func TestTelegramAutomaticQuestionRevalidationUsesDurableEventSession(t *testing
 }
 
 func TestTelegramQuestionPolicyPreservesManualAndUnrelatedUIResponses(t *testing.T) {
-	env := questionRoutingEnv(t, true)
+	env := questionRoutingEnv(t, false)
 	for _, tc := range []struct {
 		name     string
 		response AcceptResult

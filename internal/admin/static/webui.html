@@ -131,6 +131,17 @@
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <div class="settings-heading"><h2 id="settings-title">Settings</h2><button id="close-settings" type="button" class="quiet" aria-label="Close settings" autofocus>×</button></div>
     <p id="signed-in-user" class="small muted" hidden></p>
+    <section class="settings-section" aria-labelledby="appearance-title">
+      <h3 id="appearance-title">Appearance</h3>
+      <label class="theme-control" for="theme-setting">Theme
+        <select id="theme-setting" aria-describedby="theme-status" disabled>
+          <option value="system">System</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+      </label>
+      <p id="theme-status" class="small muted" role="status"></p>
+    </section>
     <section class="settings-section" aria-labelledby="draft-settings-title">
       <h3 id="draft-settings-title">Draft recovery</h3>
       <div class="draft-recovery-control"><label><input id="draft-recovery-enabled" type="checkbox" aria-describedby="draft-recovery-status"> Recover encrypted text drafts after sign-in</label><p id="draft-recovery-status" class="small muted" role="status">Optional · kept for 30 minutes · images excluded.</p></div>

@@ -151,6 +151,7 @@ func TestSelectionConfirmationDoesNotBlockOtherDestinationsOrQuestions(t *testin
 			t.Fatalf("selected destination passed its barrier: %+v", row)
 		}
 	}
+	bindQuestionBot(t, env, 10, env.session)
 	approval := protocol.Approval{ID: uuid.NewString(), RequestID: "question", ThreadID: "thread-1", TurnID: "turn-a", Type: "user_input", Questions: []protocol.Question{{ID: "q", Prompt: "Continue?"}}}
 	data, _ := json.Marshal(approval)
 	if err := env.store.IngestEvent(ctx, env.worker, env.connection, protocol.Event{ID: uuid.NewString(), Seq: 4, WorkerID: env.worker.String(), RuntimeID: env.runtime.String(), RuntimeGeneration: 1, SessionID: env.session.String(), Kind: "user_input_requested", Data: data, OccurredAt: time.Now().UTC()}); err != nil {

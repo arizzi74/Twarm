@@ -80,6 +80,7 @@ func TestTerminalQuestionAnswerEditsOriginalInBackgroundSession(t *testing.T) {
 	for _, id := range []uuid.UUID{first, second} {
 		emit(id, "session_discovered", protocol.Session{ID: id.String(), WorkerID: worker.ID.String(), RuntimeID: runtime.String(), ThreadID: id.String(), Name: "Question session", CWD: "/work", State: "idle", Loaded: true, UpdatedAt: time.Now().UTC()})
 	}
+	saveQuestionBot(t, store, "bot", 1, 10)
 	api := &questionSyncAPI{live: make(map[int64]SendMessage)}
 	options := SenderOptions{BotID: "bot", OwnerID: 10}
 	sender := NewSender(store, api, nil, options)
@@ -89,7 +90,7 @@ func TestTerminalQuestionAnswerEditsOriginalInBackgroundSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if result, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 1, UserID: 10, ChatID: 20, Action: "select", Target: second.String()}); err != nil || result.ErrorCode != "" {
+	if result, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 1, UserID: 10, ChatID: 10, Action: "select", Target: first.String()}); err != nil || result.ErrorCode != "" {
 		t.Fatalf("select: %+v %v", result, err)
 	}
 	flush()
@@ -111,13 +112,17 @@ func TestTerminalQuestionAnswerEditsOriginalInBackgroundSession(t *testing.T) {
 	if textReplyToken == "" {
 		t.Fatal("question has no text-reply button")
 	}
-	if result, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 2, UserID: 10, ChatID: 20, CallbackToken: textReplyToken, CallbackMessageID: messageID}); err != nil || !result.TextReply {
+	if result, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 2, UserID: 10, ChatID: 10, CallbackToken: textReplyToken, CallbackMessageID: messageID}); err != nil || !result.TextReply {
 		t.Fatalf("open text reply: %+v %v", result, err)
 	}
 	flush()
 	helperID := int64(len(api.messages))
 	if helperID != 3 || api.live[helperID].Keyboard != nil || !strings.Contains(api.live[helperID].Text, "choose Reply") {
 		t.Fatalf("manual reply helper missing or forced the native composer: %+v", api.live)
+	}
+	// After switching sessions the original question must still be edited.
+	if _, err := store.SetWebUITelegramBot(ctx, second, "bot"); err != nil {
+		t.Fatal(err)
 	}
 	answer := "Yes, while captured.\nControl+Option releases it."
 	approval.Answers = map[string][]string{"q1": {answer}}
@@ -134,7 +139,7 @@ func TestTerminalQuestionAnswerEditsOriginalInBackgroundSession(t *testing.T) {
 	if got.Text != want || (got.Keyboard != nil && (got.Keyboard.ForceReply || len(got.Keyboard.Rows) > 0)) || api.editsCount != 1 || len(api.messages) != 3 {
 		t.Fatalf("answer did not replace question: %+v; edits=%d sends=%d", got, api.editsCount, len(api.messages))
 	}
-	if _, remains := api.live[helperID]; remains || len(api.deleted) != 1 || api.deleted[0] != [2]int64{20, helperID} {
+	if _, remains := api.live[helperID]; remains || len(api.deleted) != 1 || api.deleted[0] != [2]int64{10, helperID} {
 		t.Fatalf("answer did not remove only its temporary reply helper: live=%+v deleted=%v", api.live, api.deleted)
 	}
 	if err := store.IngestEvent(ctx, worker.ID, connection, answered); err != nil {
@@ -144,7 +149,7 @@ func TestTerminalQuestionAnswerEditsOriginalInBackgroundSession(t *testing.T) {
 	if api.editsCount != 1 || len(api.messages) != 3 || len(api.deleted) != 1 {
 		t.Fatal("replayed answer duplicated an edit/deletion or posted a message")
 	}
-	if result, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 3, UserID: 10, ChatID: 20, Action: "status"}); err != nil || result.SessionID != second.String() {
+	if result, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 3, UserID: 10, ChatID: 10, Action: "status"}); err != nil || result.SessionID != second.String() {
 		t.Fatalf("answer changed selection: %+v %v", result, err)
 	}
 }

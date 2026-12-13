@@ -114,6 +114,7 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   let authStatus = 200;
+  const themeChanges = [];
   let browserLoginID = 'browser-test-session', browserExpiry = Date.now() + 28800000;
   let rejectNextLoginFinish = false;
   const paths = [];
@@ -138,6 +139,12 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
   let creationBehavior = 'pending';
   await page.route('https://webui.test/**', async route => {
     const url = new URL(route.request().url()); paths.push(url.pathname);
+    if (url.pathname === '/tgw/api/v1/webui/theme') {
+      const request = route.request();
+      const { theme } = request.postDataJSON();
+      themeChanges.push([request.method(), request.headers()['x-csrf-token'], theme]);
+      return route.fulfill({ json: { theme, theme_revision: themeChanges.length } });
+    }
     if (url.pathname === '/tgw/api/v1/webui/question-answers') return route.fulfill({ contentType: 'application/json', body: '{"answers":[]}' });
     if (url.pathname === '/tgw/api/v1/webui/telegram-bots') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 'fixture-bots', bots: [] }) });
     if (url.pathname === '/tgw/api/v1/webui/push/config') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ supported: false, scope: 'all', subscribed: false }) });
@@ -898,7 +905,12 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     assert.equal(await page.locator('#settings-dialog #notifications-status').isVisible(), true);
     assert.equal(await page.locator('#settings-dialog').getByRole('link', { name: 'Open operations console', exact: true }).getAttribute('href'), '/tgw/webui/admin/');
     await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#theme-setting').evaluate(element => document.activeElement === element), true, 'Theme is reachable by keyboard');
+    assert.equal(await page.inputValue('#theme-setting'), 'system');
+    await page.keyboard.press('Tab');
     assert.equal(await page.locator('#draft-recovery-enabled').evaluate(element => document.activeElement === element), true, 'Settings preferences are reachable by keyboard');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.locator('#theme-setting').evaluate(element => document.activeElement === element), true);
     await page.keyboard.press('Shift+Tab');
     assert.equal(await page.locator('#close-settings').evaluate(element => document.activeElement === element), true);
     await page.locator('#session-search').focus();
@@ -1751,8 +1763,13 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     }
     for (const command of ['/theme light', '/theme dark', '/theme system', '/statusline off', '/statusline on', '/title Temporary browser title', '/title reset', '/raw on', '/raw off']) {
       await page.locator('#prompt').fill(command); await page.locator('#send').click();
+      if (command.startsWith('/theme ')) {
+        await page.waitForFunction(value => document.documentElement.dataset.theme === value && !document.querySelector('#show-commands').disabled, command.split(' ')[1]);
+        assert.equal(await page.inputValue('#theme-setting'), command.split(' ')[1]);
+      }
       assert.equal(await page.locator('#command-panel').isHidden(), true, command + ' closes after updating the browser setting');
     }
+    assert.deepEqual(themeChanges, ['light', 'dark', 'system'].map(theme => ['PUT', 'browser-test-csrf', theme]));
     assert.equal(await page.title(), 'Twarm · Coding agent control hub', 'Resetting a custom browser title restores the product name');
     await page.evaluate(() => { window.testHoldCommand = true; });
     await page.locator('#prompt').fill('/model codex-model low');

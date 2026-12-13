@@ -44,6 +44,22 @@ const appURL = origin + '/tgw/webui/';
       return dialog.scrollWidth <= dialog.clientWidth + 1 && dialog.getBoundingClientRect().right <= innerWidth + 1;
     }), 'User editor must fit on screen');
   }
+  async function checkTheme(page, choice, scheme = choice) {
+    await page.waitForFunction(({ choice, scheme }) => {
+      const field = document.getElementById('theme-setting');
+      return field && !field.disabled && field.value === choice && document.documentElement.dataset.theme === choice &&
+        getComputedStyle(document.documentElement).colorScheme === scheme;
+    }, { choice, scheme });
+  }
+  async function selectTheme(page, current, next) {
+    if (await page.getAttribute('#show-sessions', 'aria-expanded') === 'true') await page.click('#close-sessions');
+    await page.click('#show-commands');
+    await page.fill('#command-search', 'theme');
+    await page.getByRole('option', { name: /\/theme/ }).click();
+    assert.equal(await page.textContent('#command-content [aria-current] .command-choice-label'), current);
+    await page.getByRole('button', { name: next, exact: true }).click();
+    await page.waitForSelector('#command-panel', { state: 'hidden' });
+  }
   try {
     const owner = await device();
     await owner.goto(consoleURL);
@@ -107,6 +123,45 @@ const appURL = origin + '/tgw/webui/';
       assert.ok(await member.locator(selector).evaluate(node => node.hidden), selector);
     }
 
+    // The device is light. The user's explicit dark override must survive a
+    // full reload and the sign-in after the administrator edits permissions.
+    await member.emulateMedia({ colorScheme: 'light' });
+    await checkTheme(member, 'system', 'light');
+    await selectTheme(member, 'System', 'Dark');
+    await checkTheme(member, 'dark');
+    await member.reload();
+    await checkTheme(member, 'dark');
+
+    const desktop = await owner.context().newPage();
+    desktop.on('pageerror', e => errors.push(e.message));
+    await desktop.emulateMedia({ colorScheme: 'dark' });
+    await desktop.goto(appURL);
+    await checkTheme(desktop, 'system', 'dark');
+    await desktop.click('#open-settings');
+    await desktop.route('**/webui/theme', route => route.fulfill({ status: 503 }), { times: 1 });
+    await desktop.selectOption('#theme-setting', 'light');
+    await desktop.waitForSelector('#theme-status[data-error]');
+    await checkTheme(desktop, 'system', 'dark');
+    await desktop.selectOption('#theme-setting', 'light');
+    await checkTheme(desktop, 'light');
+    await desktop.reload();
+    await checkTheme(desktop, 'light');
+    const otherTab = await owner.context().newPage();
+    otherTab.on('pageerror', e => errors.push(e.message));
+    await otherTab.emulateMedia({ colorScheme: 'dark' });
+    await otherTab.goto(appURL);
+    await checkTheme(otherTab, 'light');
+    await selectTheme(desktop, 'Light', 'System');
+    await checkTheme(desktop, 'system', 'dark');
+    await otherTab.bringToFront();
+    await otherTab.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+    await checkTheme(otherTab, 'system', 'dark');
+    await otherTab.close();
+    await desktop.emulateMedia({ colorScheme: 'light' });
+    await checkTheme(desktop, 'system', 'light');
+    await desktop.close();
+    await checkTheme(member, 'dark');
+
     await owner.setViewportSize({ width: 375, height: 812 });
     await owner.click('#refresh');
     await owner.waitForFunction(() => document.getElementById('user-list').innerText.includes('Alex') &&
@@ -120,8 +175,10 @@ const appURL = origin + '/tgw/webui/';
     await owner.waitForSelector('#user-dialog', { state: 'hidden' });
     await member.waitForSelector('#auth-login');
     assert.equal(await member.locator('.session-button').count(), 0);
+    assert.equal(await member.getAttribute('html', 'data-theme'), 'system');
     await member.click('#auth-login');
     await member.waitForSelector('.session-create', { state: 'attached' });
+    await checkTheme(member, 'dark');
     assert.equal(await member.locator('.session-button').count(), 2);
     assert.equal(await member.locator('.session-edit').count(), 0);
     assert.ok(!await member.locator('.telegram-bot-binding').evaluate(node => node.hidden));

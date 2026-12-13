@@ -282,10 +282,10 @@ Each bot has a **Broadcast session questions to all bots** checkbox, off by
 default. When a session has a selected bot, its questions and approvals are sent
 only to that bot. Enable the checkbox on the selected bot to notify all enabled
 bot chats you have opened, including chats following other sessions or no
-session. The selected bot's setting controls broadcasting; other bots' checkbox
-values do not prevent them from receiving a broadcast. A session with no
-selected bot always notifies all eligible bot chats. Disabled bots and
-disallowed chats do not receive these messages.
+session. Only the selected bot's setting controls broadcasting. When a session
+has no assigned bot, it sends no automatic Telegram questions or approvals.
+You can still open them in the Web UI or with `/tgquestions`. Disabled bots
+and disallowed chats do not receive these messages.
 
 Answer from any delivered copy without changing either bot's selection. Once a
 question is answered, every delivered copy is edited to show **Question:** and

@@ -12,7 +12,7 @@ import (
 func TestToolApprovalCleanupHandlesLateCheckpointsAndPreservesQuestions(t *testing.T) {
 	for _, kind := range []string{"command_execution", "file_change", "permissions", "user_input"} {
 		t.Run(kind, func(t *testing.T) {
-			env := progressEnv(t)
+			env := newBoundQuestionEnv(t)
 			progressEvent(t, env, 2, "turn_started", "turn", "")
 			approval := protocol.Approval{ID: uuid.NewString(), RequestID: "request", ThreadID: "thread-1", TurnID: "turn", Type: kind, State: "pending"}
 			asyncQuestionEvent(t, env, 3, 1, "approval_requested", approval)

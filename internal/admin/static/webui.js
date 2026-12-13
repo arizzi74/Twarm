@@ -11,8 +11,51 @@
   // Older single-user gateways only issued administrator sessions.
   const legacyAdmin = { is_admin: true, can_create_sessions: true, can_use_voice: true, can_bind_telegram: true };
   let accountOwner = '';
+  function applyTheme(preference) {
+    // A foreground sign-in check can arrive after a newer save.
+    const revision = preference?.theme_revision || 0;
+    if (revision < (state.user.theme_revision || 0)) return;
+    const theme = ['dark', 'light'].includes(preference?.theme) ? preference.theme : 'system';
+    state.user.theme = theme;
+    state.user.theme_revision = revision;
+    if (document.documentElement.dataset.theme !== theme) document.documentElement.dataset.theme = theme;
+    $('theme-setting').value = theme;
+    $('theme-status').removeAttribute('data-error');
+    $('theme-status').textContent = theme === 'system' ? 'System follows each device’s appearance.' : 'Saved to your Twarm account.';
+  }
+  async function saveTheme(theme) {
+    const control = $('theme-setting'), status = $('theme-status');
+    if (!state.authenticated || control.disabled) throw new Error('Wait for the current theme change to finish.');
+    const generation = state.authGeneration;
+    control.disabled = true;
+    status.removeAttribute('data-error');
+    status.textContent = 'Saving theme…';
+    try {
+      const response = await fetch(api + '/theme', {
+        method: 'PUT', credentials: 'same-origin', cache: 'no-store', keepalive: true, signal: AbortSignal.timeout(15000),
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.CodexSessionAuth.cookie('__Host-telegramgw-csrf') },
+        body: JSON.stringify({ theme }),
+      });
+      if (generation !== state.authGeneration) return;
+      if (response.status === 401) { expire(); return; }
+      if (!response.ok) throw new Error('Theme update failed.');
+      const saved = await response.json();
+      if (saved.theme !== theme || !Number.isSafeInteger(saved.theme_revision)) throw new Error('Invalid theme response.');
+      if (generation === state.authGeneration) applyTheme(saved);
+    } catch (_) {
+      if (generation !== state.authGeneration) return;
+      control.value = state.user.theme;
+      status.dataset.error = '';
+      status.textContent = 'Could not save your theme. Try again.';
+      throw new Error(status.textContent);
+    } finally {
+      if (generation === state.authGeneration) control.disabled = false;
+    }
+  }
   function applyAccess(user) {
-    state.user = user || {};
+    state.user = { ...user };
+    $('theme-setting').disabled = !user;
+    applyTheme(user);
     const access = state.user;
     $('signed-in-user').hidden = !access.name;
     $('signed-in-user').textContent = access.name ? access.name + (access.is_admin ? ' · Administrator' : ' · Regular user') : '';
@@ -3747,7 +3790,7 @@
   commandUI = window.CodexCommandUI.create({
     isClaude, agentLabel, deletionUnavailable: sessionDeletionUnavailable, deletionDescription: sessionDeletionDescription,
     state, rpc, title, notice, queuedSteer, saveDraft, updateControls, showSessions, renderSessions, renderQuestions, selectSession, refreshSessions, openSessionCreation,
-    currentModel, currentEffort, reasoningOptions, settingsCheckpoint,
+    currentModel, currentEffort, reasoningOptions, settingsCheckpoint, saveTheme,
     cancelGatewayCommand: () => gatewayCommandAbort?.abort(),
     composerHidden: () => $('composer').hidden, gatewayCommand, applyResult: applyCommandResult, disconnect,
     readHistory: commandHistory, setRaw: value => { rawView = value; renderMessages(false); },
@@ -3760,6 +3803,9 @@
   $('close-sessions').addEventListener('click', () => showSessions(false));
   $('sidebar-backdrop').addEventListener('click', () => showSessions(false));
   $('open-settings').addEventListener('click', openSettings);
+  $('theme-setting').addEventListener('change', event => {
+    saveTheme(event.target.value).catch(() => { /* The settings status shows the error. */ });
+  });
   $('open-logout').addEventListener('click', openLogout);
   $('logout-confirm').addEventListener('click', confirmLogout);
   $('logout-cancel').addEventListener('click', () => { if (!logoutPending) $('logout-dialog').close(); });
@@ -4116,8 +4162,9 @@
         recoveredDrafts = recovered; $('draft-recovery-offer').hidden = !recoveredDrafts;
       }
     },
-    onVerified: (_session, { reason }) => {
-      if (reason !== 'foreground' || !state.authenticated) return;
+    onVerified: (session, { reason }) => {
+      if (reason !== 'foreground' || !state.authenticated || session !== sessionAuth.snapshot()) return;
+      if (!$('theme-setting').disabled) applyTheme(session.user);
       refreshSessions(); connectActivity(); resumeSessionOperations();
       if (state.selected && !state.connected && !state.loading && !state.stopped && (!state.socket || state.socket.readyState === 3)) reconnect();
     },

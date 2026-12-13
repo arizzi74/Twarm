@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,54 @@ func webUserByID(t *testing.T, s *Store, id int64) WebUser {
 	}
 	t.Fatalf("missing account %d", id)
 	return WebUser{}
+}
+
+func TestWebUserThemeSurvivesRestartAndNewSignIn(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "theme.db")
+	open := func() *Store {
+		t.Helper()
+		s, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Migrate(ctx); err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	owner, id := passwordTestAdmin(t, s)
+	first, err := s.ValidateAdminSession(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := webUserByID(t, s, first.Access.ID)
+	saved, err := s.SetWebUserTheme(ctx, first.Access, "dark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeAdminSession(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetWebUserTheme(ctx, first.Access, "light"); !errors.Is(err, ErrAdminSessionInvalid) {
+		t.Fatalf("revoked session could update theme: %v", err)
+	}
+	s.Close()
+	s = open()
+	defer s.Close()
+	next, err := s.CreateAdminSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.ValidateAdminSession(ctx, next)
+	if err != nil || current.Access.WebUserTheme != saved || saved.Theme != "dark" {
+		t.Fatalf("saved theme not restored: %+v %v", current.Access.WebUserTheme, err)
+	}
+	if after := webUserByID(t, s, first.Access.ID); after.Revision != before.Revision || after.WebPermissions != before.WebPermissions {
+		t.Fatal("theme change modified administrative grants or revision")
+	}
 }
 
 func TestWebUserInvitationsBindAccountAndExpire(t *testing.T) {
@@ -325,6 +374,9 @@ func TestWebUserMigrationKeepsCurrentAdminAndTrustedDevices(t *testing.T) {
 		a := c.Access
 		if err != nil || !bytes.Equal(c.UserHandle, handle) || a.ID != 1 || a.Name != "admin" || !a.IsAdmin || !a.AllSessions || !a.CanCreateSessions || !a.CanUseVoice || !a.CanBindTelegram {
 			t.Fatalf("admin access changed during upgrade: %+v %v", a, err)
+		}
+		if a.Theme != "system" || a.ThemeRevision != 0 {
+			t.Fatalf("existing user has unexpected theme after upgrade: %+v", a.WebUserTheme)
 		}
 	}
 	info, err := s.AdminSessionInfo(ctx, trusted)

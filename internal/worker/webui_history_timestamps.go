@@ -13,49 +13,65 @@ import (
 // snapshot lifetime without keeping an additional copy of private text.
 func webUIHistoryTimestampQueries(turn codexadapter.TranscriptTurn) []rolloutTimestampQuery {
 	queries := make([]rolloutTimestampQuery, len(turn.Items))
+	for i, raw := range turn.Items {
+		queries[i] = webUIHistoryTimestampQuery(turn.ID, raw)
+	}
+	webUIHistoryTimestampSequence(queries)
+	return queries
+}
+
+func webUIHistoryTimestampQuery(turnID string, raw json.RawMessage) rolloutTimestampQuery {
+	var item struct {
+		ID      string          `json:"id"`
+		Type    string          `json:"type"`
+		Phase   string          `json:"phase"`
+		Text    *string         `json:"text"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &item) != nil {
+		return rolloutTimestampQuery{}
+	}
+	query := rolloutTimestampQuery{TurnID: turnID, ItemID: item.ID}
+	switch item.Type {
+	case "userMessage":
+		query.Role = "user"
+		if text, ok := webUIHistoryUserTimestampText(item.Content); ok {
+			query.Digest = rolloutMessageDigest(query.Role, text)
+		}
+	case "agentMessage":
+		query.Role = "assistant"
+		query.Phase = item.Phase
+		if item.Text != nil && *item.Text != "" {
+			query.Digest = rolloutMessageDigest(query.Role, *item.Text)
+		}
+	case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall":
+		query.Role = "tool"
+	case "subAgentActivity":
+		// Activity event_id can equal its underlying function call_id.
+		// Keep these exact identities in separate timestamp domains.
+		query.Role = "activity"
+	case "contextCompaction":
+		query.Role = "compaction"
+		query.Digest = rolloutMessageDigest(query.Role, "")
+	}
+	return query
+}
+
+// A running turn can grow between opens. Recompute sequence and occurrence
+// counts for the new snapshot using only the original pre-redaction digests.
+func webUIHistoryTimestampSequence(queries []rolloutTimestampQuery) {
 	counts := make(map[string]int)
 	messages := 0
 	sequence := ""
 	sequenceComplete := true
 	var previousSynthetic uint64
 	ordered := true
-	for i, raw := range turn.Items {
-		var item struct {
-			ID      string          `json:"id"`
-			Type    string          `json:"type"`
-			Phase   string          `json:"phase"`
-			Text    *string         `json:"text"`
-			Content json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(raw, &item) != nil {
-			continue
-		}
-		query := rolloutTimestampQuery{TurnID: turn.ID, ItemID: item.ID}
-		switch item.Type {
-		case "userMessage":
-			query.Role = "user"
+	for i := range queries {
+		query := &queries[i]
+		if query.Role == "user" || (query.Role == "assistant" && query.Digest != "") {
 			messages++
-			if text, ok := webUIHistoryUserTimestampText(item.Content); ok {
-				query.Digest = rolloutMessageDigest(query.Role, text)
-			}
-		case "agentMessage":
-			query.Role = "assistant"
-			query.Phase = item.Phase
-			if item.Text != nil && *item.Text != "" {
-				messages++
-				query.Digest = rolloutMessageDigest(query.Role, *item.Text)
-			}
-		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall":
-			query.Role = "tool"
-		case "subAgentActivity":
-			// Activity event_id can equal its underlying function call_id.
-			// Keep these exact identities in separate timestamp domains.
-			query.Role = "activity"
-		case "contextCompaction":
-			query.Role = "compaction"
-			query.Digest = rolloutMessageDigest(query.Role, "")
 		}
-		if query.Role == "user" || query.Role == "compaction" || (query.Role == "assistant" && item.Text != nil && *item.Text != "") {
+		if query.Role == "user" || query.Role == "compaction" || (query.Role == "assistant" && query.Digest != "") {
 			if query.Digest == "" {
 				sequenceComplete = false
 			} else {
@@ -63,7 +79,7 @@ func webUIHistoryTimestampQueries(turn codexadapter.TranscriptTurn) []rolloutTim
 			}
 		}
 		if query.Role == "user" || query.Role == "assistant" || query.Role == "compaction" {
-			if ordinal, ok := webUIHistorySyntheticOrdinal(item.ID); ok {
+			if ordinal, ok := webUIHistorySyntheticOrdinal(query.ItemID); ok {
 				query.Synthetic = true
 				if ordinal <= previousSynthetic {
 					ordered = false
@@ -76,12 +92,12 @@ func webUIHistoryTimestampQueries(turn codexadapter.TranscriptTurn) []rolloutTim
 			query.Occurrence = counts[key]
 			counts[key]++
 		}
-		queries[i] = query
 	}
 	for i := range queries {
 		query := &queries[i]
 		query.ExpectedOccurrences = counts[query.Role+"\x00"+query.Phase+"\x00"+query.Digest]
 		query.ExpectedMessages = messages
+		query.ExpectedSequenceDigest = ""
 		if sequenceComplete {
 			query.ExpectedSequenceDigest = sequence
 		}
@@ -91,7 +107,6 @@ func webUIHistoryTimestampQueries(turn codexadapter.TranscriptTurn) []rolloutTim
 			query.Digest, query.ExpectedOccurrences = "", 0
 		}
 	}
-	return queries
 }
 
 // Codex's saved-thread reconstruction assigns a global, increasing item-N

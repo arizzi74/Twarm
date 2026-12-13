@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -106,10 +107,15 @@ func TestWebUIToolPreviewCrossesLargeActiveTurnWithoutLoadingBodies(t *testing.T
 	a.manager.install(runtime, client)
 	session := installSession(a, runtime, "heavy", "one")
 	observer.SetThreads([]map[string]any{{"id": session.ThreadID, "cwd": session.CWD, "source": "cli", "turns": []map[string]any{webUITestTurn("one", "inProgress", 0)}}}, []string{session.ThreadID})
+	if err := a.observeWebUISession(t.Context(), runtime, session); err != nil {
+		t.Fatal(err)
+	}
 	r := testWebUIRelay()
 	r.session, r.runtime, r.ctx, r.resumed = session, runtime, t.Context(), true
 	r.pool = newWebUIRelays(&Connection{cfg: a.cfg, store: a.store, historyWebUI: a.webUIHistory}, t.Context(), nil)
+	started := time.Now()
 	raw, err := a.webUIHistory(t.Context(), runtime, session, webUIHistoryRequest{Limit: 20, Direction: "desc", tools: &r.tools})
+	cold := time.Since(started)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +127,22 @@ func TestWebUIToolPreviewCrossesLargeActiveTurnWithoutLoadingBodies(t *testing.T
 		t.Fatal("tool bodies were cached on initial load")
 	}
 	ref := toolTestRef(t, page.Data[1].Item)
+	// A new viewer reuses the active turn but gets independent detail handles.
+	var reopened webUITools
+	started = time.Now()
+	warm, err := a.webUIHistory(t.Context(), runtime, session, webUIHistoryRequest{Limit: 20, Direction: "desc", tools: &reopened})
+	t.Logf("34 MiB active turn, first load %v, reopen %v", cold, time.Since(started))
+	if err != nil || reads.Load() != 1 || reopened.bytes != 0 || bytes.Contains(warm, []byte("body-")) || bytes.Contains(warm, []byte("private-secret")) {
+		t.Fatalf("reopened active preview: reads=%d err=%v", reads.Load(), err)
+	}
+	warmPage := webUITestPage(t, warm)
+	if len(warmPage.Data) != 20 || webUIItemID(warmPage.Data[1].Item) != "tool-33" {
+		t.Fatal("reopen lost the latest items")
+	}
+	fresh := toolTestRef(t, warmPage.Data[1].Item)
+	if _, ok := reopened.lookup(ref); ok || fresh == ref {
+		t.Fatal("a tool reference was shared across viewers")
+	}
 	older, err := a.webUIHistory(t.Context(), runtime, session, webUIHistoryRequest{Limit: 20, Direction: "desc", Cursor: page.NextCursor, tools: &r.tools})
 	if err != nil || !bytes.Contains(older, []byte("visible prompt")) || reads.Load() != 1 {
 		t.Fatalf("cached continuation: reads=%d err=%v", reads.Load(), err)

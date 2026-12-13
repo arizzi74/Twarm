@@ -45,4 +45,5 @@ var Files = []string{
 	"029_session_terminal_errors.sql",
 	"030_worker_claude_updates.sql",
 	"031_web_users.sql",
+	"032_web_user_theme.sql",
 }

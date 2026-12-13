@@ -16,7 +16,7 @@ import (
 func TestWebUIResolvedToolApprovalDeletesTelegramCopiesForBothAgents(t *testing.T) {
 	for _, agent := range []string{"codex", "claude"} {
 		t.Run(agent, func(t *testing.T) {
-			env := newCrossBotQuestions(t)
+			env := newCrossBotQuestions(t, broadcastFromFirst)
 			metadata, _ := json.Marshal(map[string]string{"agent_kind": agent})
 			if err := env.store.RecordHeartbeat(t.Context(), registry.Heartbeat{WorkerID: env.worker, ConnectionID: env.connection, Metadata: metadata,
 				Runtimes: []registry.Runtime{{ID: env.runtime, WorkerID: env.worker, ProfileID: "main", Name: "Main", Generation: 1, State: "running", Metadata: metadata}}}); err != nil {

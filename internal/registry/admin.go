@@ -463,10 +463,14 @@ func (s *Store) ValidateAdminSession(ctx context.Context, token string) (AdminCr
 	var ids []byte
 	a := &c.Access
 	err := s.pool.QueryRow(ctx, `SELECT c.credential_id,c.user_handle,c.credential_json,c.created_at,c.last_used_at,c.revoked_at,c.kind,
-      s.session_id,u.user_id,u.name,u.is_admin,u.all_sessions,u.can_create_sessions,u.can_use_voice,u.can_bind_telegram,`+webSessionIDsSQL+`
+      s.session_id,u.user_id,u.name,u.is_admin,u.all_sessions,u.can_create_sessions,u.can_use_voice,u.can_bind_telegram,
+      u.theme,u.theme_revision,`+webSessionIDsSQL+`
       FROM admin_sessions s JOIN admin_credentials c ON c.credential_id=s.credential_id
       JOIN admin_users u ON u.user_handle=c.user_handle AND u.enabled AND (c.kind='passkey' OR u.is_admin)
-      WHERE s.token_hash=$1 AND s.expires_at>(strftime('%Y-%m-%dT%H:%M:%f','now') || '000000Z') AND s.revoked_at IS NULL AND c.revoked_at IS NULL`, hashSecret(token)).Scan(&c.ID, &c.UserHandle, &c.CredentialJSON, &c.CreatedAt, &c.LastUsedAt, &c.RevokedAt, &c.Kind, &a.browserID, &a.ID, &a.Name, &a.IsAdmin, &a.AllSessions, &a.CanCreateSessions, &a.CanUseVoice, &a.CanBindTelegram, &ids)
+      WHERE s.token_hash=$1 AND s.expires_at>(strftime('%Y-%m-%dT%H:%M:%f','now') || '000000Z') AND s.revoked_at IS NULL AND c.revoked_at IS NULL`, hashSecret(token)).Scan(
+		&c.ID, &c.UserHandle, &c.CredentialJSON, &c.CreatedAt, &c.LastUsedAt, &c.RevokedAt, &c.Kind,
+		&a.browserID, &a.ID, &a.Name, &a.IsAdmin, &a.AllSessions, &a.CanCreateSessions, &a.CanUseVoice, &a.CanBindTelegram,
+		&a.Theme, &a.ThemeRevision, &ids)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AdminCredential{}, ErrAdminSessionInvalid
 	}

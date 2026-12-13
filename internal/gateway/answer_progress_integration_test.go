@@ -75,7 +75,8 @@ func TestAnsweredQuestionRepostsProgressBelowNextQuestionAndKeepsLaterEdits(t *t
 		}
 	}
 	event("session_discovered", protocol.Session{ID: session.String(), WorkerID: worker.ID.String(), RuntimeID: runtime.String(), ThreadID: "thread-progress", Name: "Test session", CWD: "/work", State: "idle", Loaded: true, UpdatedAt: time.Now().UTC()})
-	selected, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 1, UserID: 10, ChatID: 20, Action: "select", Target: session.String()})
+	saveQuestionBot(t, store, "bot", 1, 10)
+	selected, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 1, UserID: 10, ChatID: 10, Action: "select", Target: session.String()})
 	if err != nil || selected.ErrorCode != "" {
 		t.Fatalf("select session: %+v %v", selected, err)
 	}
@@ -108,7 +109,7 @@ func TestAnsweredQuestionRepostsProgressBelowNextQuestionAndKeepsLaterEdits(t *t
 	if !strings.Contains(api.live[questionID].Text, "Which system?") {
 		t.Fatalf("question not sent: %+v", api.live[questionID])
 	}
-	accepted, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 2, UserID: 10, ChatID: 20, ReplyToMessageID: questionID, Text: "Linux"})
+	accepted, err := store.AcceptTelegram(ctx, registry.IncomingUpdate{BotID: "bot", UpdateID: 2, UserID: 10, ChatID: 10, ReplyToMessageID: questionID, Text: "Linux"})
 	if err != nil || accepted.ErrorCode != "" || !accepted.ProgressReposition {
 		t.Fatalf("answer was not accepted: %+v %v", accepted, err)
 	}

@@ -17,6 +17,7 @@ var (
 	ErrWebUserInvalid       = errors.New("registry: invalid user name or session selection")
 	ErrWebUserConflict      = errors.New("registry: account changed or name already in use")
 	ErrWebUserProtected     = errors.New("registry: cannot modify this account")
+	ErrWebThemeInvalid      = errors.New("registry: invalid web theme")
 	ErrWebInvitationInvalid = errors.New("registry: invitation invalid or expired")
 )
 
@@ -41,8 +42,39 @@ type WebAccess struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 	WebPermissions
+	WebUserTheme
 	browserID uuid.UUID
 	sessions  map[string]bool
+}
+
+// WebUserTheme belongs to the signed-in user, independent of the sessions
+// and permissions managed by an administrator.
+type WebUserTheme struct {
+	Theme         string `json:"theme"`
+	ThemeRevision int64  `json:"theme_revision"`
+}
+
+func (s *Store) SetWebUserTheme(ctx context.Context, access WebAccess, theme string) (WebUserTheme, error) {
+	switch theme {
+	case "dark", "light", "system":
+	default:
+		return WebUserTheme{}, ErrWebThemeInvalid
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return WebUserTheme{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := access.checkBrowser(ctx, tx); err != nil {
+		return WebUserTheme{}, err
+	}
+	var saved WebUserTheme
+	err = tx.QueryRow(ctx, `UPDATE admin_users SET theme=$2,theme_revision=theme_revision+1
+ WHERE user_id=$1 RETURNING theme,theme_revision`, access.ID, theme).Scan(&saved.Theme, &saved.ThemeRevision)
+	if err != nil {
+		return WebUserTheme{}, err
+	}
+	return saved, tx.Commit(ctx)
 }
 
 func (a WebAccess) AllowsSession(id string) bool {

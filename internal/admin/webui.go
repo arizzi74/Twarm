@@ -49,6 +49,7 @@ func (s *Server) webuiRoutes() {
 		})
 	}
 	s.mux.HandleFunc("/tgw/api/v1/webui/sessions", s.webuiSessions)
+	s.mux.HandleFunc("PUT /tgw/api/v1/webui/theme", s.webuiTheme)
 	s.mux.HandleFunc("/tgw/api/v1/webui/question-answers", s.webuiQuestionAnswers)
 	s.mux.HandleFunc("/tgw/api/v1/webui/sessions/delete", s.webuiSessionDelete)
 	s.mux.HandleFunc("/tgw/api/v1/webui/sessions/capacity-retry", s.webuiCapacityRetry)
@@ -67,6 +68,30 @@ func (s *Server) webuiRoutes() {
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/models", s.liveVoiceModels)
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/calls", s.liveVoiceCall)
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/coding-prompt", s.liveVoiceCodingPrompt)
+}
+
+func (s *Server) webuiTheme(w http.ResponseWriter, r *http.Request) {
+	credential, ok := s.requireUser(w, r, true)
+	if !ok {
+		return
+	}
+	var input struct {
+		Theme string `json:"theme"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	saved, err := s.store.SetWebUserTheme(r.Context(), credential.Access, input.Theme)
+	switch {
+	case errors.Is(err, registry.ErrWebThemeInvalid):
+		bad(w)
+	case errors.Is(err, registry.ErrAdminSessionInvalid):
+		unauthorized(w)
+	case err != nil:
+		fail(w, err)
+	default:
+		writeJSON(w, http.StatusOK, saved)
+	}
 }
 
 func (s *Server) webuiDiagramRenderer(w http.ResponseWriter, r *http.Request) {

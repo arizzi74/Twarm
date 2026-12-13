@@ -226,7 +226,7 @@ async function checkQuestionBroadcast(browser, width) {
   assert.equal(await broadcastSetting(createdID).isChecked(), true, 'A managed bot displays its saved broadcast preference');
   assert.equal(await nameSetting(additionalID).isChecked(), true, 'Name inheritance remains an independent preference');
   const helpID = await broadcastSetting(primaryID).getAttribute('aria-describedby');
-  assert.equal(await page.locator('#' + helpID).innerText(), 'By default, questions from this bot’s selected session are sent only to this bot. Enable to notify all enabled bots. Sessions with no assigned bot always notify all bots.');
+  assert.equal(await page.locator('#' + helpID).innerText(), 'By default, only this bot receives questions and approvals from its assigned session. Enable this option to notify all enabled bots. Sessions without an assigned bot send no automatic Telegram notifications for questions or approvals.');
 
   state.requireReauth = true;
   const beforeEnable = state.mutations.length;

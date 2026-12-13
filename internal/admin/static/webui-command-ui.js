@@ -559,9 +559,15 @@
         raw = args ? args === 'on' : !raw; ctx.setRaw(raw); close(); return;
       }
       if (name === 'theme') {
-        if (!args) { show('/theme'); for (const value of ['dark', 'light', 'system']) button(value[0].toUpperCase() + value.slice(1), () => execute('theme', value), '', { current: value === (document.documentElement.dataset.theme || 'dark') }); return; }
+        if (!args) {
+          show('/theme'); text('This choice applies to your Twarm account on all devices.');
+          for (const value of ['dark', 'light', 'system']) {
+            button(value[0].toUpperCase() + value.slice(1), () => execute('theme', value), '', { current: value === state.user.theme });
+          }
+          return;
+        }
         if (!['dark', 'light', 'system'].includes(args)) { show('/theme'); text('Choose dark, light, or system.', true); return; }
-        document.documentElement.dataset.theme = args; close(); return;
+        return perform('/theme', () => ctx.saveTheme(args), () => close());
       }
       if (name === 'title') {
         if (!args) return form('/title', [{ key: 'title', label: 'Browser tab title (or reset)', value: document.title, maxLength: 200 }], 'Set title', values => execute('title', values.title));
@@ -572,7 +578,7 @@
         if (!['on', 'off'].includes(args)) { show('/statusline'); text('Use /statusline [on|off].', true); return; }
         $('session-status').classList.toggle('hide-details', args === 'off'); close(); return;
       }
-      if (name === 'tui') { show('Web interface controls'); text('Type / to find commands. Use ↑/↓ and Enter to choose, Tab to complete, Escape to close. Enter sends prompts on desktop; Shift+Enter inserts a newline. On phones, use Send. Use −/+ in the header for desktop text size. /theme, /raw and /statusline change this browser’s display.'); return; }
+      if (name === 'tui') { show('Web interface controls'); text('Type / to find commands. Use ↑/↓ and Enter to choose, Tab to complete, Escape to close. Enter sends prompts on desktop; Shift+Enter inserts a newline. On phones, use Send. Use −/+ in the header for desktop text size. /theme saves your account theme. /raw and /statusline change this browser’s display.'); return; }
       show('/' + name); text('This command is not available in this browser. Nothing was sent.', true);
     }
     function handle(value) {

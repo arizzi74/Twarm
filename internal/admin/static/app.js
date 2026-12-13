@@ -345,7 +345,7 @@ function telegramBotCard(bot) {
     questionCheckbox.checked = bot.broadcast_questions === true;
     questionCheckbox.disabled = telegramBusy;
     questionCheckbox.dataset.botQuestionBroadcastSetting = String(bot.id);
-    const questionHelp = el('p', 'muted', 'By default, questions from this bot’s selected session are sent only to this bot. Enable to notify all enabled bots. Sessions with no assigned bot always notify all bots.');
+    const questionHelp = el('p', 'muted', 'By default, only this bot receives questions and approvals from its assigned session. Enable this option to notify all enabled bots. Sessions without an assigned bot send no automatic Telegram notifications for questions or approvals.');
     questionHelp.id = 'bot-question-broadcast-help-' + bot.id;
     questionCheckbox.setAttribute('aria-describedby', questionHelp.id);
     questionCheckbox.addEventListener('change', () => toggleTelegramBotQuestionBroadcast(bot, questionCheckbox.checked));

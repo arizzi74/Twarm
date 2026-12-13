@@ -278,10 +278,7 @@ func TestIngestEventSessionInputAndTurnGuardsIntegration(t *testing.T) {
 	if err := env.store.IngestEvent(ctx, env.worker, env.connection, changed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.store.pool.Exec(ctx, `INSERT INTO telegram_bindings
-        (bot_id, user_id, chat_id, message_thread_id, session_id) VALUES ('bot', 7, 99, 0, $1)`, env.session); err != nil {
-		t.Fatal(err)
-	}
+	bindQuestionBot(t, env, 99, env.session)
 	input := protocol.Approval{ID: uuid.NewString(), RequestID: "input-1", ThreadID: "thread-1", TurnID: "turn-1", Type: "input"}
 	inputData, _ := json.Marshal(input)
 	requested := protocol.Event{Seq: 3, ID: uuid.NewString(), WorkerID: env.worker.String(), RuntimeID: env.runtime.String(), RuntimeGeneration: 1,

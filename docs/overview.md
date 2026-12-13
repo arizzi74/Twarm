@@ -395,7 +395,8 @@ Each Telegram bot has its own selection: use `/tgsessions` in each bot to follow
 different sessions. Questions and approvals go to the session's selected bot by
 default, labelled with the session name. Enable **Broadcast session questions to
 all bots** in that bot's Admin configuration to notify all enabled bot chats you
-have opened. A session with no selected bot always notifies all those chats.
+have opened. Sessions without a selected bot send no automatic Telegram
+questions or approvals. These requests remain available in the Web UI.
 Subsequent questions follow the same routing rule. Answering from any delivered
 copy does not change your selection and edits every copy to show the question
 and answer.

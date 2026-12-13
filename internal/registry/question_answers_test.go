@@ -95,7 +95,7 @@ func TestQuestionAnswerPartialEditsAllCopiesAndPreservesSelection(t *testing.T) 
 }
 
 func TestQuestionAnswerTerminalSnapshotShrinkAndLateRoute(t *testing.T) {
-	env := newHistoryTestEnv(t)
+	env := newBoundQuestionEnv(t)
 	ctx := context.Background()
 	approval := protocol.Approval{ID: uuid.NewString(), RequestID: "async:question", ThreadID: "thread-1", TurnID: "question-turn", Type: "user_input", Async: true, Questions: []protocol.Question{{ID: "first", Prompt: "Original first?"}, {ID: "second", Prompt: "Second?", Secret: true}}}
 	asyncQuestionEvent(t, env, 2, 1, "user_input_requested", approval)
