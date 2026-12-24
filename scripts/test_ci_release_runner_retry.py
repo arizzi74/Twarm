@@ -123,6 +123,23 @@ class ReleaseRunnerRetryTest(unittest.TestCase):
                 self.run["conclusion"] = self.event["workflow_run"]["conclusion"] = "cancelled"
                 self.assertTrue(self.invoke())
 
+    def test_confirmed_unassigned_intel_runner_retries(self):
+        for family in ("native-speech", "native-whisper"):
+            with self.subTest(family=family):
+                self.setUp()
+                self.jobs[1]["name"] = f"{family} / build (darwin, amd64, macos-15-intel)"
+                self.annotations = [{"annotation_level": "failure", "message": POLICY.NOT_ACQUIRED}]
+                self.assertTrue(self.invoke())
+
+    def test_intel_runner_rejects_unrelated_or_missing_failure_evidence(self):
+        for annotations in ([], self.annotations,
+                            [{"annotation_level": "failure", "message": "Native test failed"}]):
+            with self.subTest(annotations=annotations):
+                self.setUp()
+                self.jobs[1]["name"] = "native-whisper / build (darwin, amd64, macos-15-intel)"
+                self.annotations = annotations
+                self.assert_refused()
+
     def test_second_attempt_can_retry_but_third_cannot(self):
         self.run["run_attempt"] = self.event["workflow_run"]["run_attempt"] = 2
         for job in self.jobs:
