@@ -136,11 +136,15 @@ jobs:
                   require(len(archives) == len(versions))
                   required.update(archives)
                   skipped = {'installer-tests'}
-                  if versions == {'0.163.0', '0.165.0', '0.169.0'}:
+                  release_version = tuple(map(int, tag[1:].split('.')))
+                  expected_versions = {'0.163.0', '0.165.0'}
+                  if release_version >= (0, 7, 30):
+                      expected_versions.add('0.169.0')
                       skipped.update({'claude-compaction-tests', 'claude-usage-tests', 'claude-skills-tests',
                                       'webui-question-tests', 'webui-tests', 'worker-maintenance-tests'})
-                  else:
-                      require(versions == {'0.163.0', '0.165.0'})
+                  if release_version >= (0, 8, 4):
+                      expected_versions.add('0.177.4')
+                  require(versions == expected_versions)
                   require(len(jobs) == len(required) + len(skipped) + 1)
                   require({job['name'] for job in jobs} == required | skipped | {'publish'})
                   expected_jobs = [(name, 'success') for name in required]

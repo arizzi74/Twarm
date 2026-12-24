@@ -15,9 +15,9 @@ class ReleaseRecoveryTest(unittest.TestCase):
         source = workflow.split("python3 - <<'PY'\n", 1)[1].split('\n          PY', 1)[0]
         self.policy = {'__name__': 'recovery_test'}
         exec(compile(textwrap.dedent(source), 'release-recovery-guard', 'exec'), self.policy)
-        self.repo, self.tag, self.run_id = 'arizzi74/Twarm', 'v1.2.3', 77
+        self.repo, self.tag, self.run_id = 'arizzi74/Twarm', 'v0.7.29', 77
         self.commit, self.head = 'a' * 40, 'b' * 40
-        self.branch = 'release/publish-v1.2.3-run-77'
+        self.branch = 'release/publish-v0.7.29-run-77'
         self.environment = {'GITHUB_REPOSITORY': self.repo, 'GITHUB_EVENT_NAME': 'create',
                             'CREATED_TYPE': 'branch', 'CREATED_REF': self.branch, 'CREATED_SHA': self.head}
         names = ['release-mode', 'browser', 'package / package', 'test-and-build',
@@ -74,7 +74,7 @@ class ReleaseRecoveryTest(unittest.TestCase):
         self.cancel_publication_download()
         self.assertEqual(self.recover()['artifact_id'], '123')
 
-    def test_current_full_release_requires_third_archive_check_and_all_job_outcomes(self):
+    def test_current_full_release_requires_all_four_archive_checks_and_job_outcomes(self):
         self.add_current_jobs()
         self.recover()
         missing = self.jobs.pop()
@@ -86,6 +86,17 @@ class ReleaseRecoveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.recover()
 
+    def test_current_release_cannot_recover_with_older_archive_inventory(self):
+        self.add_current_jobs()
+        self.jobs = [job for job in self.jobs if '0.177.4' not in job['name']]
+        with self.assertRaises(ValueError):
+            self.recover()
+        self.tag = 'v0.8.3'
+        self.branch = f'release/publish-{self.tag}-run-{self.run_id}'
+        self.environment['CREATED_REF'] = self.branch
+        self.run['head_branch'] = self.tag
+        self.recover()
+
     def test_cancellation_after_publication_starts_is_refused(self):
         publish = self.cancel_publication_download()
         publish['steps'][-1]['conclusion'] = 'cancelled'
@@ -93,7 +104,12 @@ class ReleaseRecoveryTest(unittest.TestCase):
             self.recover()
 
     def add_current_jobs(self):
+        self.tag = 'v0.8.6'
+        self.branch = f'release/publish-{self.tag}-run-{self.run_id}'
+        self.environment['CREATED_REF'] = self.branch
+        self.run['head_branch'] = self.tag
         self.jobs.append(self.job('native-session-archive / native-session-archive (0.169.0, pinned)'))
+        self.jobs.append(self.job('native-session-archive / native-session-archive (0.177.4, pinned)'))
         self.jobs.extend(self.job(name, 'skipped') for name in (
             'claude-compaction-tests', 'claude-usage-tests', 'claude-skills-tests',
             'webui-question-tests', 'webui-tests', 'worker-maintenance-tests'))
