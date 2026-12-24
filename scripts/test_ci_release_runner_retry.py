@@ -96,8 +96,14 @@ class ReleaseRunnerRetryTest(unittest.TestCase):
         self.assertEqual(self.calls[-1][0:2], ("POST", POLICY.API + self.run_path + "/rerun-failed-jobs"))
         self.assertTrue(any("/check-runs/777/" in url for _, url, _ in self.calls))
 
-    def test_full_release_installer_only_job_skip_allows_capacity_retry(self):
-        self.jobs.append(self.job(106, "installer-tests", "skipped"))
+    def test_full_release_focused_job_skips_allow_capacity_retry(self):
+        focused_jobs = (
+            "installer-tests", "claude-compaction-tests", "claude-usage-tests",
+            "claude-skills-tests", "webui-question-tests", "webui-tests",
+            "worker-maintenance-tests",
+        )
+        self.jobs.extend(self.job(identity, name, "skipped")
+                         for identity, name in enumerate(focused_jobs, start=106))
         self.assertTrue(self.invoke())
 
     def test_expected_installer_skip_does_not_mask_other_skips_or_failures(self):

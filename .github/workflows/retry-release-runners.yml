@@ -43,8 +43,13 @@ jobs:
               for family in ("native-speech", "native-whisper")
               for runner in ("macos-15", "macos-26")
           }
-          # Full tag pushes always skip the dispatch-only installer tests.
-          ALLOWED_SKIPPED_JOBS = {"installer-tests", "package", "test-and-build", "publish"}
+          # Full tag pushes skip these focused workflow_dispatch tests.
+          # A capacity cancellation also skips the downstream release jobs.
+          ALLOWED_SKIPPED_JOBS = {
+              "installer-tests", "claude-compaction-tests", "claude-usage-tests",
+              "claude-skills-tests", "webui-question-tests", "webui-tests",
+              "worker-maintenance-tests", "package", "test-and-build", "publish",
+          }
           NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
           CAPACITY = "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
 
