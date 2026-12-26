@@ -2,6 +2,7 @@
 """Verify real multilingual Whisper inference and warm protocol on a native host."""
 import array
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import wave
 
@@ -17,17 +19,45 @@ ROOT = Path(__file__).resolve().parents[2]
 PIN = dict(line.split("=", 1) for line in (ROOT / "native/whisper/source.env").read_text().splitlines() if line and not line.startswith("#"))
 
 
-def download(url, target, digest):
-    if not target.exists():
-        with urllib.request.urlopen(url, timeout=180) as source, target.open("wb") as dest:
-            while data := source.read(1024 * 1024):
-                dest.write(data)
-    hash = hashlib.sha256()
-    with target.open("rb") as source:
+def verify(path, digest):
+    checksum = hashlib.sha256()
+    with path.open("rb") as source:
         while data := source.read(1024 * 1024):
-            hash.update(data)
-    if hash.hexdigest() != digest:
+            checksum.update(data)
+    if checksum.hexdigest() != digest:
         raise RuntimeError("smoke fixture checksum mismatch")
+
+
+def download(url, target, digest):
+    if target.exists():
+        verify(target, digest)
+        return
+    # A failed fetch must never leave a partial model for the next run.
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        partial = Path(directory) / "download"
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(url, timeout=180) as source, partial.open("wb") as dest:
+                    while data := source.read(1024 * 1024):
+                        dest.write(data)
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as exc:
+                if isinstance(exc, urllib.error.HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+                if attempt == 3:
+                    raise
+                delay = 2 ** (attempt + 1)
+                print(f"Fixture download interrupted, retrying in {delay}s", file=sys.stderr, flush=True)
+                time.sleep(delay)
+        verify(partial, digest)
+        partial.replace(target)
+
+
+def speech_fixture(tmp):
+    staged = os.environ.get("WHISPER_TEST_SPEECH")
+    speech = Path(staged) if staged and Path(staged).exists() else tmp / "jfk.wav"
+    download("https://raw.githubusercontent.com/ggml-org/whisper.cpp/" + PIN["WHISPER_COMMIT"] + "/samples/jfk.wav", speech, "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e")
+    return speech
 
 
 def main():
@@ -44,8 +74,7 @@ def main():
         tmp = Path(directory)
         model = Path(os.environ.get("WHISPER_TEST_MODEL", str(tmp / model_filename)))
         download("https://huggingface.co/ggerganov/whisper.cpp/resolve/" + PIN[pin_prefix + "COMMIT"] + "/" + model_filename + "?download=true", model, PIN[pin_prefix + "SHA256"])
-        speech = tmp / "jfk.wav"
-        download("https://raw.githubusercontent.com/ggml-org/whisper.cpp/" + PIN["WHISPER_COMMIT"] + "/samples/jfk.wav", speech, "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e")
+        speech = speech_fixture(tmp)
         with wave.open(str(speech)) as source:
             assert source.getnchannels() == 1 and source.getframerate() == 16000 and source.getsampwidth() == 2
             pcm = [sample[0] / 32768.0 for sample in struct.iter_unpack("<h", source.readframes(source.getnframes()))]

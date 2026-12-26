@@ -43,6 +43,10 @@ jobs:
             runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      # Use the verified source sample on fresh builds. Keep it outside the
+      # compiled helper cache and published artifact.
+      WHISPER_TEST_SPEECH: dist/whisper-smoke.wav
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Preserve source/toolchain auditing; Whisper must also match the release

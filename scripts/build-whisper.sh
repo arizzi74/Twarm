@@ -18,6 +18,9 @@ if command -v sha256sum >/dev/null; then source_hash=$(sha256sum "$build_dir/sou
 else source_hash=$(shasum -a 256 "$build_dir/source.tar.gz" | cut -d ' ' -f 1); fi
 [[ "$source_hash" == "$WHISPER_SOURCE_SHA256" ]] || { echo 'Whisper source checksum mismatch' >&2; exit 1; }
 tar -xzf "$build_dir/source.tar.gz" -C "$build_dir"
+if [[ -n "${WHISPER_TEST_SPEECH:-}" ]]; then
+  cp "$build_dir/whisper.cpp-$WHISPER_COMMIT/samples/jfk.wav" "$WHISPER_TEST_SPEECH"
+fi
 cmake_args=(-DCMAKE_BUILD_TYPE=Release "-DCODEX_WHISPER_VERSION=$version" "-DWHISPER_SOURCE_DIR=$build_dir/whisper.cpp-$WHISPER_COMMIT")
 if [[ "$target_os" == linux ]]; then
   "${CC:-cc}" -dumpmachine | grep -q musl || { echo 'Linux releases require a musl compiler; use build-whisper-linux.sh.' >&2; exit 1; }
