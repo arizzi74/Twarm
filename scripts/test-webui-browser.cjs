@@ -238,6 +238,14 @@ async function checkZoom(page, controlling, shot) {
   const waitWidth = width => page.waitForFunction(w =>
     Math.abs(document.querySelector('#browser-display canvas').getBoundingClientRect().width - w) < 3, width);
   const events = () => page.evaluate(() => trace.sockets.at(-1).messages.filter(m => [4,5].includes(m[0])));
+  // The framebuffer can already contain pixels while noVNC is still sizing
+  // the new canvas after a control handoff. Measure only after it fits.
+  await page.waitForFunction(() => {
+    const panel = document.querySelector('#browser-display');
+    const canvas = panel.querySelector('canvas');
+    const fit = Math.min(panel.clientWidth, panel.clientHeight * canvas.width / canvas.height);
+    return fit > 0 && Math.abs(canvas.clientWidth - fit) < 1;
+  });
   const initial = await box();
   const x = initial.x + initial.width * .38, y = initial.y + initial.height / 2;
   const before = await events();
