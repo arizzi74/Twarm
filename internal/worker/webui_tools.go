@@ -449,6 +449,19 @@ func (r *webUIRelay) previewToolEvent(rpc webUIRPC, data []byte) ([]byte, error)
 		if len(raw) == 0 || turn == "" {
 			return data, nil
 		}
+		if len(raw) <= 64<<10 && bytes.Contains(raw, []byte(`"interacted"`)) && r.pool != nil && r.pool.c != nil && r.pool.c.followupWebUI != nil {
+			var activity struct{ Type, Kind, ID string }
+			if json.Unmarshal(raw, &activity) == nil && activity.Type == "subAgentActivity" && activity.Kind == "interacted" &&
+				r.pool.c.followupWebUI(r.runtime, r.session.ThreadID, activity.ID) {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					return nil, err
+				}
+				fields["subagentFollowup"] = json.RawMessage("true")
+				rpc.Params["item"], _ = json.Marshal(fields)
+				return json.Marshal(rpc)
+			}
+		}
 		if rpc.Method == "item/completed" {
 			raw = r.tools.completedInput(turn, raw)
 		}

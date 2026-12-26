@@ -165,6 +165,7 @@ type subagentSnapshot struct {
 
 type subagentProgress struct {
 	current atomic.Pointer[subagentSnapshot]
+	seen    map[string]bool // Actor-only, reset with the parent turn.
 }
 
 func (a *Agent) webUISubagents(runtime protocol.Runtime, session protocol.Session) *subagentSnapshot {
@@ -254,6 +255,25 @@ func (s *sessionActor) observeSubagent(event codexadapter.Event) bool {
 	updates := subagentUpdates(params.Item, s.agent.redactor)
 	if len(updates) == 0 {
 		return false
+	}
+	if event.ItemType == "subAgentActivity" {
+		// Native lifecycle markers are instantaneous. In particular a replay
+		// of the previous completion must not end a newer follow-up.
+		id := updates[0].source
+		if s.subagents.seen[id] {
+			return true
+		}
+		if s.subagents.seen == nil || len(s.subagents.seen) >= 8*maxSubagents {
+			s.subagents.seen = make(map[string]bool)
+		}
+		if updates[0].Status == "interacted" {
+			if !s.agent.subagentFollowup(s.runtime, event.ThreadID, id) {
+				// Let completion retry a start that preceded the journal write.
+				return true
+			}
+			updates[0].Status = "running"
+		}
+		s.subagents.seen[id] = true
 	}
 	previous := s.subagents.current.Load()
 	next := &subagentSnapshot{TurnID: event.TurnID, generation: s.runtime.Generation}

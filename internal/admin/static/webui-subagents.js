@@ -15,12 +15,13 @@ window.TwarmSubagents = (() => {
 
   function updates(item) {
     if (item.type === 'subAgentActivity') {
-      // item/completed can deliver a *start* activity. Only kind says
-      // what happened to the agent.
+      // item/completed can deliver a start. Only a confirmed follow-up
+      // wakes a finished agent. An ordinary message is also "interacted".
       const id = item.agentThreadId || item.agentPath;
-      const status = item.kind === 'started' ? 'running' : item.kind;
+      const followup = item.kind === 'interacted' && item.subagentFollowup === true;
+      const status = item.kind === 'started' || followup ? 'running' : item.kind;
       if (id && ['running', 'interacted', 'interrupted', 'completed', 'failed'].includes(status)) {
-        return [{ id, status, name: item.agentPath }];
+        return [{ id, status, name: item.agentPath, followup }];
       }
     } else if (item.type === 'collabAgentToolCall' ||
       (item.type === 'dynamicToolCall' && item.namespace === 'claude' && ['Agent', 'Task', 'backgroundTask'].includes(item.tool))) {
@@ -46,16 +47,17 @@ window.TwarmSubagents = (() => {
       (running || !activity && /-started$/.test(item?._timeSource) ? when : undefined);
     const end = time(update.completedAtMs) ?? time(item?.completedAtMs) ??
       (activity || /-completed$/.test(item?._timeSource) ? when : undefined);
-    // A resumed snapshot covers items the first page did not include. Do not
-    // let an older page resurrect an agent whose terminal state was observed.
-    if (previous?.snapshot && item && !item._liveObserved && running && previous.status !== 'running') return;
+    // History may contain a completion from *before* a resumed run. The
+    // worker's current roster takes precedence until the next live marker.
+    if (previous?.snapshot && item && !item._liveObserved &&
+      (activity || running && previous.status !== 'running')) return;
     const restart = running && previous && previous.status !== 'running' && !update.task;
     group.set(id, {
       id, status, task: !!update.task, snapshot: !item,
       name: previous?.name && (update.task || !name) ? previous.name : name || text(id),
       start: restart ? start : previous?.start ?? start,
       end: running ? undefined : end ?? previous?.end,
-      live: !!item?._liveObserved,
+      live: !!item?._liveObserved, followup: update.followup,
     });
   }
 
@@ -166,7 +168,7 @@ window.TwarmSubagents = (() => {
     if (started.length) {
       const last = started.at(-1);
       recent.dataset.agent = last.id;
-      recent.textContent = 'Started ' + last.name.replace(/^\/root\//, '');
+      recent.textContent = (last.followup ? 'Resumed ' : 'Started ') + last.name.replace(/^\/root\//, '');
       clearTimeout(announcement);
       announcement = setTimeout(() => { recent.textContent = ''; }, 3000);
     } else if (recent.textContent && !rows.some(row => row.id === recent.dataset.agent && row.status === 'running')) {

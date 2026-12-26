@@ -630,7 +630,9 @@ Final responses retain their full text across as many messages as necessary.
 While Codex or Claude Code runs subagents, the same tool message shows
 **Subagents**, status counts and up to five names, with running agents first.
 Additional agents are included in the counts. Ordinary tool calls cannot
-overwrite this view while an agent is running. The next tool call after the
+overwrite this view while an agent is running. A confirmed Codex follow-up
+brings back the same agent’s row in the temporary message. A message to an
+idle agent leaves the tool preview in place. The next tool call after the
 last agent finishes restores the preview. The hourglass remains independent.
 Both temporary messages survive a gateway restart and are removed when the
 turn ends.

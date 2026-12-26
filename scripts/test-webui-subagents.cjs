@@ -52,6 +52,7 @@ async function fixture(page) {
           items[16] = { id: 'prompt', type: 'userMessage', text: 'Review the session history changes and check the mobile layout.' };
           items[18] = { id: 'update', type: 'agentMessage', phase: 'commentary', text: 'I’ll trace how the history page loads and check that the latest messages stay in view.' };
           items[19].command = 'node scripts/test-webui-subagents.cjs';
+          if (this.session === 'codex' && window.savedActivity) items.push(...window.savedActivity);
           result = { data: items.reverse().map(item => ({ item, turnId, turnStatus: 'inProgress' })) };
         }
         if (method === 'gateway/questions') result = { questions: [] };
@@ -194,6 +195,54 @@ async function check(browser) {
   await select('codex');
   await title.waitFor();
   assert.equal(await list.isVisible(),false);
+  // Replay the live Codex sequence. A message to an idle agent and a real
+  // follow-up have the same kind. The worker confirms only the second.
+  await select('claude');
+  await page.evaluate(() => { window.resumeSnapshot = null; });
+  await select('codex');
+  const retry = (id, when) => item({id, type:'subAgentActivity', agentThreadId:'id-reviewer',
+    agentPath:'/root/reviewer', kind:'interacted', subagentFollowup:true}, 'codex', 'item/completed', {completedAtMs:when});
+  const base = Date.now() - 60000;
+  await event('launch', 'reviewer', 'started', base);
+  await event('finish', 'reviewer', 'completed', base + 19000);
+  await history.getByText('1 done').waitFor();
+  await event('note', 'reviewer', 'interacted', base + 23000);
+  assert.equal(await dock.isVisible(),false);
+  await retry('retry',base + 47000);
+  await title.waitFor();
+  assert.match(await title.textContent(), /Resumed reviewer.*1 running/);
+  assert.equal(await history.count(),0);
+  await title.click();
+  await list.waitFor();
+  await retry('again',base + 51000);
+  await retry('retry',base + 47000);
+  assert.equal(await list.locator('li').count(),1);
+  await event('finish-again', 'reviewer', 'completed', base + 54000);
+  await history.getByText('1 done').waitFor();
+  assert.equal(await dock.isVisible(),false);
+  await history.locator('summary').click();
+  assert.equal(await history.locator('li').count(),1);
+  assert.equal(await history.locator('.subagent-duration').textContent(),'7s');
+  await select('claude');
+  // Reopen a resumed agent with the *prior* completion still in the latest
+  // history page. The current snapshot must win over that old marker.
+  await page.evaluate(() => {
+    window.resumeSnapshot = {turnId:'turn-codex',agents:[{id:'id-reviewer',name:'/root/reviewer',status:'running',startedAtMs:Date.now()-40000}]};
+    window.savedActivity = ['started','completed','interacted'].map((kind,i)=>({
+      id:'saved-'+i,type:'subAgentActivity',agentThreadId:'id-reviewer',agentPath:'/root/reviewer',kind,
+    }));
+  });
+  await select('codex');
+  await title.waitFor();
+  await title.click();
+  await list.waitFor();
+  assert.equal(await list.locator('li').count(),1);
+  assert.match(await list.textContent(),/reviewer.*Running.*4\ds/);
+  await event('after-resume','reviewer','completed',Date.now());
+  await history.getByText('1 done').waitFor();
+  assert.equal(await dock.isVisible(),false);
+  await retry('third-run',Date.now());
+  await title.waitFor();
   await page.locator('#disconnect').click();
   await dock.waitFor({state:'hidden'});
   assert.deepEqual(await page.evaluate(()=>window.calls.filter(name=>['gateway/tool/read','turn/start','turn/steer'].includes(name))),[]);
@@ -204,6 +253,6 @@ async function check(browser) {
   const browser = await playwright[process.env.WEBUI_BROWSER || 'chromium'].launch({ headless:true });
   try {
     await check(browser);
-    console.log('Subagent checks passed: live counts, responsive layout, focus, history, Claude task handoff, resume and session isolation.');
+    console.log('Subagent checks passed: live counts, responsive layout, focus, history, Claude task handoff, Codex follow-ups, replay, resume and session isolation.');
   } finally { await browser.close(); }
 })().catch(err=>{ console.error(err); process.exitCode=1; });

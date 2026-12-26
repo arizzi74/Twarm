@@ -1,14 +1,18 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/iaia/telegramgw/internal/auth"
 	"github.com/iaia/telegramgw/internal/codexadapter"
+	"github.com/iaia/telegramgw/internal/codexadapter/codextest"
 	"github.com/iaia/telegramgw/internal/protocol"
 )
 
@@ -91,6 +95,155 @@ func TestSubagentProgressSharesToolSlotAndResumesOnlyItsParent(t *testing.T) {
 		if event.Kind != "tool_progress_message" || result.CommandID != command.ID || result.TurnID != "turn" || !strings.Contains(result.Text, want[i]) || strings.Contains(result.Text, "HIDDEN") || strings.Contains(result.Text, "private-label") || (result.State == "subagents") != (i >= 1 && i <= 4) {
 			t.Fatalf("event %d: %s %s", i, event.Kind, event.Data)
 		}
+	}
+}
+
+// Codex 0.180 reports the same activity kind for a followup_task and a
+// send_message. Only the former starts another turn on an idle agent.
+func TestSubagentCodexFollowupReopensAndReleasesToolSlot(t *testing.T) {
+	a, runtime, _, cleanup := testAgent(t)
+	defer cleanup()
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions", "rollout.jsonl")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := `{"type":"session_meta","payload":{"id":"parent"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"function_call","namespace":"collaboration","call_id":"note","name":"send_message","arguments":"followup_task"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"function_call","namespace":"collaboration","call_id":"retry","name":"followup_task","arguments":"HIDDEN"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"function_call","namespace":"collaboration","call_id":"again","name":"followup_task"}}` + "\n"
+	if err := os.WriteFile(path, []byte(journal), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client, server, err := codextest.New(a.ctx, codexadapter.InitializeInfo{CodexHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	a.manager.install(runtime, client)
+	a.manager.stats.read(home, path, "parent", "turn", nil)
+	session, err := a.store.UpsertSession(protocol.Session{RuntimeID: runtime.ID, ThreadID: "parent", CWD: runtime.DefaultCWD, State: "running", Loaded: true, ActiveTurnID: "turn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := &sessionActor{agent: a, runtime: runtime, session: session, identityRuntime: runtime.ID, identityThread: session.ThreadID}
+	a.sessions[session.ID] = actor
+	relay := testWebUIRelay()
+	relay.session, relay.runtime, relay.resumed = session, runtime, true
+	relay.pool = &webUIRelays{c: &Connection{followupWebUI: a.subagentFollowup}}
+	emit := func(id, kind string, at int64) {
+		t.Helper()
+		item := map[string]string{"id": id, "type": "subAgentActivity", "kind": kind, "agentThreadId": "child", "agentPath": "/root/reviewer"}
+		params := map[string]any{"turnId": actor.session.ActiveTurnID, "threadId": "parent", "completedAtMs": at, "item": item}
+		// The browser and durable client receive independent notifications.
+		// Check the browser projection before the actor has processed it.
+		raw, _ := json.Marshal(map[string]any{"method": "item/completed", "params": params})
+		frame, err := relay.serverMessage(raw)
+		wantFollowup := id == "retry" || id == "again"
+		if err != nil || !json.Valid(frame) || strings.Contains(string(frame), `"subagentFollowup":true`) != wantFollowup ||
+			strings.Contains(string(frame), "HIDDEN") || strings.Contains(string(frame), "followup_task") {
+			t.Fatalf("unexpected Web UI activity: %s (%v)", frame, err)
+		}
+		if err := server.Emit("item/completed", params); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case e := <-client.Events():
+			actor.event(e)
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing activity")
+		}
+	}
+	tool := func(id, text string) {
+		actor.event(codexadapter.Event{Kind: "tool_call_started", Method: "item/started", TurnID: "turn", ThreadID: "parent", ItemID: id, ItemType: "commandExecution", Text: text})
+	}
+	emit("launch", "started", 1000)
+	emit("finish", "completed", 2000)
+	emit("note", "interacted", 3000)
+	if a.webUISubagents(runtime, session).running() {
+		t.Fatal("ordinary notification restarted an idle subagent")
+	}
+	tool("one", "first tool")
+	emit("retry", "interacted", 4000)
+	emit("retry", "interacted", 4000)
+	emit("finish", "completed", 2000) // replay of the first run's end
+	emit("again", "interacted", 5000)
+	tool("two", "HIDDEN")
+	saved := a.webUISubagents(runtime, session)
+	if !saved.running() || len(saved.Agents) != 1 || saved.Agents[0].StartedAt != 4000 || saved.Agents[0].CompletedAt != 0 {
+		t.Fatalf("follow-up did not reopen the original row with a new start: %+v", saved)
+	}
+	emit("finish2", "completed", 7500)
+	emit("retry", "interacted", 4000)
+	tool("three", "last tool")
+	finished := a.webUISubagents(runtime, session)
+	if finished.running() || finished.Agents[0].CompletedAt != 7500 || !saved.running() {
+		t.Fatalf("bad follow-up completion or replay: %+v", finished)
+	}
+	events, err := a.store.OutboxAfter(0)
+	want := []string{"1 running", "1 done", "first tool", "1 running", "1 done", "last tool"}
+	if err != nil || len(events) != len(want) {
+		t.Fatalf("unexpected Telegram event count %d (want %d): %v", len(events), len(want), err)
+	}
+	for i, event := range events {
+		var result protocol.Result
+		if json.Unmarshal(event.Data, &result) != nil || event.Kind != "tool_progress_message" || !strings.Contains(result.Text, want[i]) || strings.Contains(result.Text, "HIDDEN") {
+			t.Fatalf("incorrect Telegram tool slot at %d: %+v", i, result)
+		}
+	}
+	actor.resetMessages()
+	actor.session.ActiveTurnID = "next-turn"
+	emit("again", "interacted", 10000)
+	if current := a.webUISubagents(runtime, session); !current.running() || current.TurnID != "next-turn" || current.Agents[0].StartedAt != 10000 {
+		t.Fatalf("follow-up was the first marker of a new parent turn: %+v", current)
+	}
+	wrong := runtime
+	wrong.Generation++
+	if a.subagentFollowup(wrong, "parent", "retry") {
+		t.Fatal("call matched a different runtime generation")
+	}
+}
+
+func TestSubagentFollowupJournalScopeAndAppend(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "sessions", "rollout.jsonl")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"type":"session_meta","payload":{"id":"parent"}}` + "\n"
+	call := `{"type":"response_item","payload":{"type":"function_call","namespace":"collaboration","call_id":"match","name":"followup_task"}}`
+	// A similarly named tool, a quoted call or a different parent's record
+	// must never be treated as evidence of a follow-up.
+	prefix := meta + strings.Repeat("x", 300<<10) + "\n" +
+		strings.ReplaceAll(strings.ReplaceAll(call, "collaboration", "other"), "match", "unrelated") + "\n" +
+		strings.ReplaceAll(strings.ReplaceAll(call, "function_call", "function_call_output"), "match", "output") + "\n"
+	if err := os.WriteFile(path, []byte(prefix+call[:60]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if recordedSubagentFollowup(t.Context(), home, path, "other", "match") ||
+		recordedSubagentFollowup(t.Context(), home, path, "parent", "unrelated") ||
+		recordedSubagentFollowup(t.Context(), filepath.Dir(home), path, "parent", "match") {
+		t.Fatal("wrong parent, namespace or path accepted")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
+	defer cancel()
+	if recordedSubagentFollowup(ctx, home, path, "parent", "output") {
+		t.Fatal("call-like text in a tool result matched")
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	appended := make(chan error, 1)
+	timer := time.AfterFunc(20*time.Millisecond, func() {
+		_, err := file.WriteString(call[60:] + "\n")
+		appended <- err
+	})
+	defer timer.Stop()
+	matched := recordedSubagentFollowup(t.Context(), home, path, "parent", "match")
+	if err := <-appended; err != nil || !matched {
+		t.Fatalf("live append not recognized: %v", err)
 	}
 }
 

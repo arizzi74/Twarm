@@ -121,6 +121,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	conn.observeWebUI = a.observeWebUISession
 	conn.subagentsWebUI = a.webUISubagents
+	conn.followupWebUI = a.subagentFollowup
 	conn.commandWebUI = a.executeWebUICommand
 	conn.uploadWebUI = a.saveWebUIUpload
 	conn.questionsWebUI = a.webUIQuestions
@@ -1213,6 +1214,7 @@ func (s *sessionActor) resetMessages() {
 	s.turnErrorMessage = ""
 	s.toolItems = nil
 	s.subagents.current.Store(nil)
+	s.subagents.seen = nil
 	s.userItems = nil
 	s.userPrompts = nil
 }
