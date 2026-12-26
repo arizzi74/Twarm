@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/iaia/telegramgw/internal/codexadapter"
+	"github.com/iaia/telegramgw/internal/interactive"
 	"github.com/iaia/telegramgw/internal/protocol"
 )
 
@@ -52,7 +53,7 @@ func checkBrowserLaunch(t *testing.T, r *Runtime, id, endpoint string, resume bo
 		t.Fatal("lost Twarm delivery instructions")
 	}
 	if endpoint == "" {
-		if len(configs) != 0 || prompts[0] != artifactInstructions {
+		if len(configs) != 0 || prompts[0] != artifactInstructions || environmentValue(p.cmd.Env, "TWARM_BROWSER_ENDPOINT") != "" {
 			t.Fatal("a default session received interactive browser configuration")
 		}
 		return p
@@ -74,11 +75,19 @@ func checkBrowserLaunch(t *testing.T, r *Runtime, id, endpoint string, resume bo
 	if !strings.Contains(prompts[0], "twarm_browser") || !strings.Contains(prompts[0], "control") || strings.Contains(prompts[0], endpoint) {
 		t.Fatal("browser guidance missing or exposed a private socket")
 	}
+	if !strings.Contains(prompts[0], interactive.AgentGuidance) ||
+		!strings.Contains(prompts[0], `browser-fill "$TWARM_BROWSER_ENDPOINT"`) ||
+		environmentValue(p.cmd.Env, "TWARM_BROWSER_ENDPOINT") != endpoint ||
+		strings.Contains(prompts[0], "take control for authentication") ||
+		strings.Contains(prompts[0], "Do not enter credentials for the user") {
+		t.Fatal("Claude browser prompt must allow authorized sign-ins under the shared browser guidance")
+	}
 	return p
 }
 
 func TestClaudeBrowserLaunchAndResume(t *testing.T) {
 	cfg, endpoints := browserTestConfig(t)
+	cfg.Env = append(cfg.Env, "TWARM_BROWSER_ENDPOINT=/tmp/twarm-display-888/agent")
 	r := startTest(t, cfg)
 	a, b := startThread(t, r).ID, startThread(t, r).ID
 	const first, second = "/tmp/twarm-display-101/agent", "/tmp/twarm-display-202/agent"

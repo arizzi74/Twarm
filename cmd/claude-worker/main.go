@@ -32,6 +32,9 @@ func main() {
 }
 
 func run(args []string, logger *slog.Logger) error {
+	if len(args) > 0 && args[0] == "browser-fill" {
+		return interactive.BrowserFill(args[1:], os.Stdin)
+	}
 	if len(args) == 2 && args[0] == "browser-mcp" {
 		return interactive.BridgeMCP(args[1], os.Stdin, os.Stdout)
 	}

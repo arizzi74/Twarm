@@ -33,6 +33,9 @@ func main() {
 }
 
 func run(args []string, logger *slog.Logger) error {
+	if len(args) > 0 && args[0] == "browser-fill" {
+		return interactive.BrowserFill(args[1:], os.Stdin)
+	}
 	if len(args) > 0 && args[0] == "browser-tool" {
 		return interactive.BrowserTool(args[1:], os.Stdin, os.Stdout)
 	}

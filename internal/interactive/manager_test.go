@@ -117,8 +117,22 @@ func TestBrowserDefaultIsInertAndExplicitInstallIsShared(t *testing.T) {
 		t.Fatal("incorrect agent routing")
 	}
 	hint := m.CodexContext("main", "alpha")
-	if !json.Valid(hint) || !bytes.Contains(hint, []byte("browser-tool")) || m.CodexContext("main", "bravo") != nil {
+	var contextData map[string]struct{ Kind, Value string }
+	if json.Unmarshal(hint, &contextData) != nil || len(contextData) != 1 || contextData["twarm_browser"].Kind != "application" || m.CodexContext("main", "bravo") != nil {
 		t.Fatal("incorrect Codex context")
+	}
+	guidance := contextData["twarm_browser"].Value
+	for _, required := range []string{
+		"browser-tool", "browser-fill /tmp/twarm-display-101/agent", "Complete authorized sign-ins", "verify the exact site origin",
+		"credential source the user authorized", "out of chat", "while the user has control",
+		"Do not automate or bypass CAPTCHAs",
+	} {
+		if !strings.Contains(guidance, required) {
+			t.Errorf("Codex browser context omitted %q", required)
+		}
+	}
+	if strings.Contains(guidance, "Do not enter credentials for the user") {
+		t.Fatal("Codex browser context still forbids authorized sign-ins")
 	}
 	m.Command(a, action("stop"))
 	if string(m.CodexContext("main", "alpha")) != "{}" || string(m.CodexContext("main", "alpha")) != "{}" {
@@ -288,7 +302,7 @@ func TestBrowserLinuxRealDisplayAndTools(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, "<title>Twarm local</title><h1>Session A only</h1><input aria-label='Example'>")
+		fmt.Fprint(w, "<title>Twarm local</title><h1>Session A only</h1><input aria-label='Example'><input type=password id=pin aria-label='Local password'>")
 	}))
 	defer server.Close()
 	m := New(t.Context(), func(context.Context, Target) bool { return true })
@@ -313,6 +327,18 @@ func TestBrowserLinuxRealDisplayAndTools(t *testing.T) {
 	if s := run("browser_snapshot", "{}", false); !strings.Contains(s, "Session A only") {
 		t.Fatalf("missing page %.240s", s)
 	}
+	fill := func() error {
+		return BrowserFill([]string{path}, strings.NewReader(`{"fields":[{"type":"textbox","name":"Local password","target":"#pin","value":"twarm-test-42"}]}`))
+	}
+	if err := fill(); err != nil {
+		t.Fatal(err)
+	}
+	if s := run("browser_evaluate", `{"function":"() => document.querySelector('#pin').value.length"}`, false); !strings.Contains(s, "### Result\n13\n") {
+		t.Fatal("expected a filled password field")
+	}
+	if strings.Contains(run("browser_snapshot", "{}", false), "twarm-test-42") {
+		t.Fatal("password returned in the next snapshot")
+	}
 	e := m.View(t.Context(), a, true, func(_ context.Context, c Screen) error {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		b := make([]byte, 12)
@@ -321,6 +347,9 @@ func TestBrowserLinuxRealDisplayAndTools(t *testing.T) {
 		}
 		if got := run("browser_snapshot", "{}", true); !strings.Contains(got, "user has browser control") {
 			t.Fatal("agent action during manual control")
+		}
+		if fill() == nil {
+			t.Fatal("private form input during manual control")
 		}
 		return nil
 	})

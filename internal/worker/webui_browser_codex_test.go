@@ -106,7 +106,8 @@ func TestBrowserCodexWebUIAndRuntime(t *testing.T) {
 	var entries map[string]struct{ Kind, Value string }
 	if json.Unmarshal(extra, &entries) != nil || len(entries) != 1 || entries["twarm_browser"].Kind != "application" ||
 		!strings.Contains(entries["twarm_browser"].Value, "browser-tool "+browsers.Endpoint("main", "thread")+" list") ||
-		!strings.Contains(entries["twarm_browser"].Value, "specific browser-tool invocation only") ||
+		!strings.Contains(entries["twarm_browser"].Value, "browser-fill "+browsers.Endpoint("main", "thread")) ||
+		!strings.Contains(entries["twarm_browser"].Value, "specific browser-tool or browser-fill invocation only") ||
 		!webUIEqualJSON(extra, adapter.TurnContext("thread")) || adapter.TurnContext("other") != nil {
 		t.Fatal("Web UI and Telegram prompts did not select the same private browser and approval scope")
 	}

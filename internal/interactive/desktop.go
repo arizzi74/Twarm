@@ -37,6 +37,7 @@ type desktop struct {
 	seq                      int
 	tools                    json.RawMessage
 	allowed                  map[string]bool
+	privateFields            privateFields
 }
 
 func xAuthority(path string) (string, error) {
@@ -195,6 +196,7 @@ func (d *desktop) close() {
 		}
 	})
 	d.wg.Wait()
+	d.privateFields.clear()
 	kill.Stop()
 	_ = os.RemoveAll(d.dir)
 }

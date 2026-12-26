@@ -17,8 +17,9 @@ const (
 )
 
 type toolCall struct {
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
+	Name        string          `json:"name"`
+	Arguments   json.RawMessage `json:"arguments"`
+	PrivateFill bool            `json:"twarmPrivateFill,omitempty"`
 }
 
 func allowedTool(name string) bool {
@@ -201,11 +202,17 @@ func (d *desktop) call(ctx context.Context, r *room, call toolCall) (json.RawMes
 		r.cancel()
 		return nil, errors.New("The coding session changed.")
 	}
+	if call.PrivateFill {
+		if call.Name != "browser_fill_form" || !d.privateFields.add(call.Arguments) {
+			return nil, errors.New("Invalid private form or too many sensitive fields for this browser.")
+		}
+		call.PrivateFill = false
+	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	result, err := d.rpc(ctx, "tools/call", call)
 	if err != nil {
 		return nil, errors.New("Playwright could not complete the requested browser action.")
 	}
-	return result, nil
+	return d.privateFields.filter(result)
 }

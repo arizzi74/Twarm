@@ -360,7 +360,7 @@ enter `/browser` in the Web UI.
 2. Wait for **Agent control**. Send a new prompt describing the page and task.
    The worker starts a fresh, visible Chromium profile. Existing headless tabs,
    logins and work already in progress stay with the original browser.
-3. Use **Take control** to handle a sign-in or a manual check yourself. Once
+3. Use **Take control** whenever you want to handle a step yourself. Once
    **You have control** appears, the agent cannot use this browser until you
    release it. Only one person can control it at a time. On phones, use the
    keyboard button for typing and **1:1** and **Pan** for small targets.
@@ -372,6 +372,20 @@ enter `/browser` in the Web UI.
    **Stop** and its confirmation, or `/browser default`, close this session’s
    browser and discard the temporary profile. The usual agent-managed behavior
    resumes on the next prompt.
+
+For sign-ins, tell the agent which site, account and credential source it may
+use. Twarm instructs Codex and Claude Code to reuse a matching sign-in or
+complete an authorized login without asking again. The agent should verify
+the site and keep passwords out of chat and tool output. Twarm does not
+automatically load a project's `.secrets` file. If the agent cannot enter
+credentials privately or a site requires a human check such as a CAPTCHA,
+take control for that step and then return the browser to the agent.
+
+Both workers provide a `browser-fill` helper for sensitive text fields.
+It reads from standard input on the worker, discards the form tool's reply
+and masks matching values in subsequent browser tool text. It keeps those
+values in memory for that browser until it closes. This does not hide what
+the website displays on screen or protect values a script prints elsewhere.
 
 While **You have control**, the toolbar includes these shortcuts alongside
 the keyboard button.
