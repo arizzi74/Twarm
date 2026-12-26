@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           proof_dir=$(mktemp -d "$RUNNER_TEMP/codex-archive-proof.XXXXXX")
-          curl --fail --location --retry 3 --proto '=https' --tlsv1.2 \
+          curl --fail --location --retry 3 --retry-all-errors --retry-max-time 90 --proto '=https' --tlsv1.2 \
             "https://github.com/openai/codex/releases/download/rust-v$ARCHIVE_CODEX_VERSION/codex-x86_64-unknown-linux-musl.tar.gz" \
             --output "$proof_dir/codex.tar.gz"
           printf '%s  %s\n' "$ARCHIVE_CODEX_SHA256" "$proof_dir/codex.tar.gz" | sha256sum --check --strict

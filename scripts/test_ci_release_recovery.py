@@ -103,8 +103,19 @@ class ReleaseRecoveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.recover()
 
-    def add_current_jobs(self):
-        self.tag = 'v0.8.6'
+    def test_apple_silicon_runner_must_match_the_release(self):
+        self.add_current_jobs('v0.9.5')
+        whisper = next(job for job in self.jobs if job['name'].startswith('native-whisper / build (darwin, arm64,'))
+        with self.assertRaises(ValueError):
+            self.recover()
+        whisper['name'] = 'native-whisper / build (darwin, arm64, macos-15)'
+        self.recover()
+        whisper['conclusion'] = 'cancelled'
+        with self.assertRaises(ValueError):
+            self.recover()
+
+    def add_current_jobs(self, tag='v0.8.6'):
+        self.tag = tag
         self.branch = f'release/publish-{self.tag}-run-{self.run_id}'
         self.environment['CREATED_REF'] = self.branch
         self.run['head_branch'] = self.tag

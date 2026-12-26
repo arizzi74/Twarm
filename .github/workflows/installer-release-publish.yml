@@ -118,15 +118,19 @@ jobs:
               if full:
                   # A publication-only retry must never rehabilitate failed,
                   # cancelled, missing, duplicated or skipped validation jobs.
+                  release_version = tuple(map(int, tag[1:].split('.')))
+                  whisper_arm = 'macos-15' if release_version >= (0, 9, 5) else 'macos-26'
                   required = {
                       'release-mode', 'browser', 'package / package', 'test-and-build',
                       'security / Git history and working tree secrets',
                       'security / Shipped browser dependency advisories',
                       *(f'go-checks / {name}' for name in ('format', 'vet', 'vulnerabilities', 'python', 'Other packages race')),
                       *(f'go-checks / Registry race {index} of 4' for index in range(4)),
+                      f'native-whisper / build (darwin, arm64, {whisper_arm})',
+                      'native-speech / build (darwin, arm64, macos-26)',
                       *(f'{component} / build ({target})' for component in ('native-whisper', 'native-speech')
                         for target in ('linux, arm64, ubuntu-24.04-arm', 'linux, amd64, ubuntu-24.04',
-                                       'darwin, arm64, macos-26', 'darwin, amd64, macos-15-intel')),
+                                       'darwin, amd64, macos-15-intel')),
                   }
                   archive_name = re.compile(r'native-session-archive / native-session-archive \((\d+\.\d+\.\d+), .+')
                   archives = {job['name']: archive_name.fullmatch(job['name']) for job in jobs
@@ -136,7 +140,6 @@ jobs:
                   require(len(archives) == len(versions))
                   required.update(archives)
                   skipped = {'installer-tests'}
-                  release_version = tuple(map(int, tag[1:].split('.')))
                   expected_versions = {'0.163.0', '0.165.0'}
                   if release_version >= (0, 7, 30):
                       expected_versions.add('0.169.0')
