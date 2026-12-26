@@ -160,6 +160,11 @@ func webUIToolPreview(raw json.RawMessage, redactor *auth.Redactor) (json.RawMes
 		return s
 	}
 	preview := map[string]any{"id": item.ID, "type": item.Type, "toolPreview": true}
+	if item.Type == "collabAgentToolCall" || item.Type == "dynamicToolCall" && item.Namespace == "claude" && claudeSubagentTool(item.Tool) {
+		if updates := subagentUpdates(raw, redactor); len(updates) > 0 {
+			preview["subagentUpdates"] = updates
+		}
+	}
 	for k, v := range map[string]json.RawMessage{"createdAt": item.CreatedAt, "startedAtMs": item.StartedAtMS, "completedAtMs": item.CompletedAtMS, "recordedAtMs": item.RecordedAtMS} {
 		if len(v) > 0 && len(v) <= 64 {
 			preview[k] = v

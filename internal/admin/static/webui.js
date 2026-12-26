@@ -1,6 +1,7 @@
 'use strict';
 (() => {
   const { node, clean, markdown, code } = window.CodexFormat;
+  const subagents = window.TwarmSubagents;
   const $ = id => document.getElementById(id);
   const api = '/tgw/api/v1/webui';
   // iOS can blur past the status bar into an installed app's first controls.
@@ -982,12 +983,14 @@
   function itemTiming(item, turn = {}, timing = {}, previous) {
     // Native lifecycle fields are milliseconds; turn dates and older createdAt
     // fields can be seconds. Keep one unit and preserve how each date is known.
+    const observedStart = [itemMilliseconds(timing.observedStartedAtMs), 'observed-started'];
+    const completed = [itemMilliseconds(timing.completedAtMs), 'item-completed'];
     const candidates = [
       [itemMilliseconds(timing.startedAtMs), 'item-started'],
       [legacyItemMilliseconds(item.createdAt), 'item-created'],
       [itemMilliseconds(timing.recordedAtMs), 'item-recorded'],
-      [itemMilliseconds(timing.observedStartedAtMs), 'observed-started'],
-      [itemMilliseconds(timing.completedAtMs), 'item-completed'],
+      // Both bookends date the same instantaneous Codex lifecycle marker.
+      ...(item.type === 'subAgentActivity' ? [completed, observedStart] : [observedStart, completed]),
       [itemMilliseconds(timing.observedCompletedAtMs), 'observed-completed'],
       [legacyItemMilliseconds(turn.startedAt), 'turn-started'],
     ];
@@ -1200,6 +1203,7 @@
     state.pending.clear();
   }
   function closeSocket() {
+    subagents.reset();
     fileUI.clear();
     answerHistoryRead?.controller.abort(); answerHistoryRead = null; answeredQuestions.clear();
     resumedThread = null;
@@ -2383,6 +2387,7 @@
       clearTimeout(handshakeTimer);
       if (generation !== state.generation || state.socket !== socket) return;
       fileUI.clear();
+      subagents.reset();
       state.connected = false; state.loading = false;
       clearGoal();
       clearPermissions();
@@ -2496,6 +2501,7 @@
     for (const turn of metadata.data || []) if (isRunning(turn.status)) state.turn = turn.id;
     // Resume can know a new turn before the lightweight state page catches up.
     for (const turn of thread.turns || []) if (isRunning(turn.status)) state.turn = turn.id;
+    subagents.resume(resume?.subagentSnapshot, state.turn);
     state.loading = false;
     recoverNotice('connection', 'history');
     if (historyUnavailable) notice('Saved messages are unavailable. Live updates are connected. Reconnect to retry history.', 'history');
@@ -2577,6 +2583,10 @@
   }
   function updateHistoryTimes(items) {
     if (!items.length) return;
+    if (items.some(item => item.type === 'subAgentActivity' || item.subagentUpdates?.length)) {
+      renderMessages(false);
+      return;
+    }
     const scroller = $('transcript'), bottom = followLatest, top = scroller.scrollTop;
     const anchor = [...$('messages').children].find(article => article.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top);
     const offset = anchor?.getBoundingClientRect().top;
@@ -2661,6 +2671,10 @@
       _liveObserved: previous?._liveObserved === true || source === 'live',
       _terminalTurnStatus: turnComplete ? turn.status : previous?._terminalTurnStatus,
     };
+    if (!stale && value.subagentUpdates?.length) {
+      value.startedAtMs ??= itemMilliseconds(timing.startedAtMs) ?? itemMilliseconds(timing.observedStartedAtMs);
+      value.completedAtMs ??= itemMilliseconds(timing.completedAtMs) ?? itemMilliseconds(timing.observedCompletedAtMs);
+    }
     // Voice history can use a full, worker-redacted reply as soon as the item
     // arrives, even before it is saved. Token deltas have separate redaction
     // and can split a sensitive value, so never use their concatenated text.
@@ -2968,11 +2982,14 @@
     // History prepending restores its own anchor after this render; applying
     // both corrections would move the reader by the inserted height twice.
     const anchor = bottom || suppressHistoryScroll ? null : articles.find(article => article.getBoundingClientRect().bottom > viewportTop && !(article.dataset.toolComplete === 'false' && toolStatus(state.items.get(article.dataset.itemId) || {}).complete));
-    const anchorTop = anchor?.getBoundingClientRect().top;
+    // The pinned subagent list can grow while the reader is scrolled up.
+    // Preserve the message's position relative to the transcript viewport.
+    const anchorTop = anchor && anchor.getBoundingClientRect().top - viewportTop;
     const diagrams = new Map(articles.map(article => [article.dataset.itemId, [...article.querySelectorAll('figure.mermaid-diagram')]]));
     const fragment = document.createDocumentFragment();
-    for (const item of conversationWithAnswers()) {
-      const article = renderItem(item);
+    const activeTurn = state.connected && !state.loading ? state.turn : null;
+    for (const item of subagents.project(conversationWithAnswers(), activeTurn)) {
+      const article = item instanceof HTMLElement ? item : renderItem(item);
       const previousDetails = expanded.get(article.dataset.itemId);
       if (previousDetails?.open && !(previousDetails.complete === 'false' && article.dataset.toolComplete === 'true')) {
         const details = article.querySelector('details:not(.mermaid-source)');
@@ -2993,7 +3010,7 @@
     if (follow && bottom) jump();
     else {
       const restoredAnchor = anchor && [...$('messages').children].find(article => article.dataset.itemId === anchor.dataset.itemId);
-      scroller.scrollTop = restoredAnchor && anchorTop !== undefined ? top + restoredAnchor.getBoundingClientRect().top - anchorTop : top;
+      scroller.scrollTop = restoredAnchor ? top + restoredAnchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchorTop : top;
       if (follow) $('jump-latest').hidden = false;
     }
   }

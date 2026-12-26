@@ -52,7 +52,35 @@ func compactProgress(text string) string {
 }
 
 func compactProgressLimit(text string, limit int) string {
-	const suffix = "\n… (truncated)"
+	return clipTelegramText(text, limit, "\n… (truncated)")
+}
+
+// Compact only after both worker and gateway redaction. Fold scripts and
+// pretty-printed JSON onto one line, including calls from older workers.
+func compactToolProgress(text string) string {
+	const limit = 104
+	name, input, hasInput := strings.Cut(strings.TrimPrefix(text, "🔧 "), "\n")
+	if hasInput {
+		switch name {
+		case "commandExecution":
+			name = "Shell"
+			for _, prefix := range []string{"/bin/bash -lc ", "/bin/sh -c ", "/bin/zsh -lc "} {
+				if strings.HasPrefix(input, prefix) {
+					input = strings.TrimPrefix(input, prefix)
+					break
+				}
+			}
+		case "fileChange":
+			name = "Files"
+		case "webSearch":
+			name = "Search"
+		}
+		name += " · " + input
+	}
+	return clipTelegramText("🔧 "+strings.Join(strings.Fields(name), " "), limit, "…")
+}
+
+func clipTelegramText(text string, limit int, suffix string) string {
 	if telegramTextLength(text) <= limit {
 		return text
 	}

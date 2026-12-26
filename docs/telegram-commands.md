@@ -623,12 +623,17 @@ steering receives the same acknowledgement as `/tgsteer`. The typing indicator
 shows that work is pending or running. As Codex completes each commentary
 message, Telegram silently updates a temporary message with an hourglass icon.
 Each update replaces the previous commentary, so only the latest one is visible.
-Tool calls appear as they start in a separate monospace message. Each subsequent
-tool call replaces that message independently of commentary. This keeps at most
-two progress messages visible for each turn: the latest commentary and the
-latest tool call. Both messages continue to be updated after a gateway restart.
-Long progress text is shortened to fit one message; final responses retain their
-full text across as many messages as necessary.
+The second temporary message shows the latest tool call as a compact,
+single-line monospace preview. Long commands are shortened after redaction.
+Final responses retain their full text across as many messages as necessary.
+
+While Codex or Claude Code runs subagents, the same tool message shows
+**Subagents**, status counts and up to five names, with running agents first.
+Additional agents are included in the counts. Ordinary tool calls cannot
+overwrite this view while an agent is running. The next tool call after the
+last agent finishes restores the preview. The hourglass remains independent.
+Both temporary messages survive a gateway restart and are removed when the
+turn ends.
 
 After a queued steer has been processed by the worker, the gateway removes the
 old hourglass and tool messages and reposts the latest cards at the bottom,

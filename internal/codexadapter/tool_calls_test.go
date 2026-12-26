@@ -24,6 +24,9 @@ func TestStartedToolCallsProjectOnlyCallInputs(t *testing.T) {
 		{"collaboration", `{"type":"collabAgentToolCall","tool":"spawnAgent","prompt":"private-output","receiverThreadIds":["agent-1"],"agentsStates":{"agent-1":{"message":"private-output"}}}`, "collaboration.spawnAgent\nagent-1"},
 		{"sleep", `{"type":"sleep","durationMs":1200}`, "sleep\n1200 ms"},
 		{"missing arguments", `{"type":"dynamicToolCall","tool":"clock","arguments":null}`, "clock"},
+		{"Claude agent", `{"type":"dynamicToolCall","namespace":"claude","tool":"Agent","arguments":{"prompt":"private-output"}}`, "claude.Agent"},
+		{"Claude legacy agent", `{"type":"dynamicToolCall","namespace":"claude","tool":"Task","arguments":{"prompt":"private-output"}}`, "claude.Task"},
+		{"Claude task", `{"type":"dynamicToolCall","namespace":"claude","tool":"backgroundTask","arguments":{"taskId":"private-output"}}`, "claude.backgroundTask"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var item map[string]any

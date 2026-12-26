@@ -325,14 +325,28 @@ func (p *process) showTask(t *savedThread, task *backgroundTask, event taskEvent
 		return
 	}
 	if task.item == nil {
-		task.item = map[string]any{"id": "claude-task-" + task.id + "-" + task.runID, "type": "dynamicToolCall", "namespace": "claude", "tool": "backgroundTask", "arguments": map[string]any{"taskId": task.id, "description": event.Description, "taskType": event.TaskType}, "status": "inProgress"}
+		task.item = map[string]any{"id": "claude-task-" + task.id + "-" + task.runID, "type": "dynamicToolCall", "namespace": "claude", "tool": "backgroundTask", "arguments": map[string]any{"taskId": task.id, "description": event.Description, "taskType": task.taskType, "toolUseId": task.toolUseID}, "status": "inProgress"}
 		p.appendItem(t, task.item)
+		p.notifyItem(t, "item/started", task.item)
+	} else if task.linkTool() {
+		// A background snapshot may precede the launch result that identifies
+		// the originating tool. Enrich the same item, retaining its start time.
 		p.notifyItem(t, "item/started", task.item)
 	}
 }
 
+func (task *backgroundTask) linkTool() bool {
+	args, ok := task.item["arguments"].(map[string]any)
+	if !ok || (args["taskType"] == task.taskType && args["toolUseId"] == task.toolUseID) {
+		return false
+	}
+	args["taskType"], args["toolUseId"] = task.taskType, task.toolUseID
+	return true
+}
+
 func (p *process) endTask(t *savedThread, task *backgroundTask, status string) {
 	if task.item != nil && t.active() != nil && t.active().ID == task.turnID {
+		task.linkTool()
 		task.item["status"] = status
 		p.notifyItem(t, "item/completed", task.item)
 	}

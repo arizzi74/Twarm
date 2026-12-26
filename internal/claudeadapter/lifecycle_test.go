@@ -482,3 +482,42 @@ func TestBackgroundRestartSettlesPersistedTaskRows(t *testing.T) {
 		t.Fatalf("restart left stale background activity in history: %+v", turn)
 	}
 }
+
+func TestSubagentLaunchPublishesLinkedBackgroundTaskBeforeToolCompletion(t *testing.T) {
+	f := newLifecycleFixture(t)
+	f.state("running")
+	f.feed(`{"type":"assistant","uuid":"agent-input","message":{"id":"launch","stop_reason":"tool_use","content":[{"type":"tool_use","id":"call","name":"Agent","input":{"description":"Review","run_in_background":true}}]}}`)
+	f.feed(`{"type":"user","tool_use_result":{"status":"async_launched","agentId":"review","description":"Review"},"message":{"content":[{"type":"tool_result","tool_use_id":"call"}]}}`)
+	f.active(t)
+	f.feed(`{"type":"system","subtype":"task_notification","task_id":"review","task_type":"local_agent","tool_use_id":"call","status":"completed"}`)
+	var sequence []string
+	for len(f.peer.queue) > 0 {
+		var event struct {
+			Method string
+			Params struct {
+				Item struct {
+					Tool                       string
+					Arguments                  struct{ TaskType, ToolUseID string }
+					StartedAtMs, CompletedAtMs int64
+				}
+			}
+		}
+		if err := json.Unmarshal(<-f.peer.queue, &event); err != nil {
+			t.Fatal(err)
+		}
+		item := event.Params.Item
+		if item.Tool == "" {
+			continue
+		}
+		if item.StartedAtMs == 0 || event.Method == "item/completed" && item.CompletedAtMs < item.StartedAtMs {
+			t.Fatalf("missing lifecycle time: %+v", item)
+		}
+		if item.Tool == "backgroundTask" && (item.Arguments.ToolUseID != "call" || item.Arguments.TaskType != "local_agent") {
+			t.Fatalf("task missing launch identity: %+v", item)
+		}
+		sequence = append(sequence, event.Method+" "+item.Tool)
+	}
+	if got := strings.Join(sequence, ", "); got != "item/started Agent, item/started backgroundTask, item/completed Agent, item/completed backgroundTask" {
+		t.Fatalf("incorrect lifecycle sequence: %s", got)
+	}
+}

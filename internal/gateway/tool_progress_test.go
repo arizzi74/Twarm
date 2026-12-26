@@ -95,7 +95,7 @@ func TestToolProgressTruncatesToOneUnicodeSafeMessage(t *testing.T) {
 		t.Fatalf("long call sent %d messages", len(api.messages))
 	}
 	message := api.messages[0]
-	if !utf8.ValidString(message.Text) || len(utf16.Encode([]rune(message.Text))) > 4000 || !strings.HasSuffix(message.Text, "… (truncated)") {
+	if !utf8.ValidString(message.Text) || len(utf16.Encode([]rune(message.Text))) > 104 || !strings.HasSuffix(message.Text, "…") || strings.Contains(message.Text, "\n") {
 		t.Fatalf("invalid or oversized tool message: bytes=%d", len(message.Text))
 	}
 }
@@ -169,5 +169,37 @@ func TestProgressSuppressedBeforeSendOrEdit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSubagentsReplaceAndReleaseTemporaryToolMessage(t *testing.T) {
+	store, api := progressReplacementFixture()
+	for _, result := range []protocol.Result{
+		{TurnID: "turn", Text: "commandExecution\n/bin/bash -lc go test ./..."},
+		{TurnID: "turn", State: "subagents", Text: "Subagents · 1 running · 1 done\n🟢 reviewer\n✓ mobile"},
+		{TurnID: "turn", State: "subagents", Text: "Subagents · 2 done\n✓ reviewer\n✓ mobile"},
+		{TurnID: "turn", Text: "claude.Read\n{\n   \"file_path\": \"README.md\"\n}"},
+	} {
+		store.chunks = nil
+		row := eventRow(t, "tool_progress_message", result, testSessionID.String())
+		if err := NewSender(store, api, nil).sendDelivery(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(api.messages) != 1 || len(api.edits) != 3 || len(api.deleted) != 0 || api.messages[0].Text != "🔧 Shell · go test ./..." {
+		t.Fatalf("unexpected messages: sent=%+v edits=%+v deleted=%v", api.messages, api.edits, api.deleted)
+	}
+	for i, edit := range api.edits {
+		if !edit.DisableNotification || api.editIDs[i] != 99 || len(edit.Entities) != 1 || edit.Keyboard != nil {
+			t.Fatalf("edit %d lost quiet slot: %+v", i, edit)
+		}
+		if i < 2 {
+			title, body, _ := strings.Cut(edit.Text, "\n")
+			if !strings.HasPrefix(title, "🔀 Subagents · ") || edit.Entities[0].Type != "bold" || edit.Entities[0].Length != telegramTextLength(title) || !strings.Contains(body, "reviewer") || strings.Contains(body, "go test") {
+				t.Fatalf("incorrect roster: %+v", edit)
+			}
+		} else if edit.Entities[0].Type != "pre" || edit.Text != `🔧 claude.Read · { "file_path": "README.md" }` {
+			t.Fatalf("tool slot not restored: %+v", edit)
+		}
 	}
 }

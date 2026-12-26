@@ -263,7 +263,12 @@ func (s *Sender) renderDeliveryMessages(ctx context.Context, row registry.Delive
 		for _, part := range parts {
 			message := SendMessage{Text: part}
 			if row.Kind == "tool_progress_message" {
-				message.Entities = []TelegramEntity{{Type: "pre", Length: telegramTextLength(part)}}
+				if strings.HasPrefix(part, "🔀 ") {
+					title, _, _ := strings.Cut(part, "\n")
+					message.Entities = []TelegramEntity{{Type: "bold", Length: telegramTextLength(title)}}
+				} else {
+					message.Entities = []TelegramEntity{{Type: "pre", Length: telegramTextLength(part)}}
+				}
 			}
 			formatted = append(formatted, message)
 		}

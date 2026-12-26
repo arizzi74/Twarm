@@ -23,6 +23,7 @@
   <script defer src="/tgw/webui/static/webui-drafts.js"></script>
   <script defer src="/tgw/webui/static/webui-files.js"></script>
   <script defer src="/tgw/webui/static/webui-live-voice.js"></script>
+  <script defer src="/tgw/webui/static/webui-subagents.js"></script>
   <script defer src="/tgw/webui/static/webui.js"></script>
 </head>
 <body>
@@ -47,6 +48,7 @@
         <button id="disconnect" class="quiet" hidden>Disconnect</button>
       </header>
       <div id="connection" data-state="connecting" role="status" aria-live="polite"><span id="connection-dot" aria-hidden="true"></span><span id="connection-summary"><span id="connection-text">Connecting to gateway…</span><span id="telegram-bot-status" role="status" hidden></span></span><button id="reconnect" class="quiet" hidden>Reconnect</button><span class="telegram-bot-binding" hidden><label for="telegram-bot">Bind Telegram bot</label><select id="telegram-bot" aria-describedby="telegram-bot-status" disabled><option value="">&lt;no bot&gt;</option></select></span></div>
+      <div id="subagent-dock" hidden></div>
       <div id="auth" class="welcome" hidden>
         <img class="welcome-mark" src="/tgw/webui/static/twarm_logo.svg" width="80" height="80" alt="" aria-hidden="true"><h2 id="auth-title">Sign in to Twarm</h2><p id="auth-description">Use your Twarm Gateway passkey to open your sessions.</p>
         <div class="session-trust-options">

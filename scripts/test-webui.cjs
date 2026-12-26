@@ -204,7 +204,7 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
       const command = request.command;
       return route.fulfill({ status: authStatus !== 200 ? authStatus : command === 'tgstatus' ? gatewayStatusCode : 200, contentType: 'application/json', body: JSON.stringify({ command, text: command === 'tgupdateworkers' ? 'Linux worker: update queued after active turns finish.' : command === 'tginstances' ? 'Linux worker / Primary Codex · online' : gatewayStatusText, workers: command === 'tgupdateworkers' ? gatewayUpdateWorkers.map(worker => ({ ...worker, state: 'queued' })) : gatewayUpdateWorkers, gateway_version: '0.5.test' }) });
     }
-    const staticFiles = ['session-auth.js', 'session-auth.css', 'webui-drafts.js', 'webui-files.js', 'webui-format.js', 'webui-diagrams.js', 'webui-mermaid-runtime.js', 'webui-commands.js', 'webui-command-ui.js', 'webui-notifications.js', 'webui-live-voice.js', 'webui.js', 'webui.css', 'webui-icon.svg', 'twarm_logo.svg', 'twarm_logo+name.svg', 'webui-icon-180.png', 'webui-icon-192.png', 'webui-icon-512.png'];
+    const staticFiles = ['session-auth.js', 'session-auth.css', 'webui-drafts.js', 'webui-files.js', 'webui-format.js', 'webui-diagrams.js', 'webui-mermaid-runtime.js', 'webui-commands.js', 'webui-command-ui.js', 'webui-notifications.js', 'webui-live-voice.js', 'webui-subagents.js', 'webui.js', 'webui.css', 'webui-icon.svg', 'twarm_logo.svg', 'twarm_logo+name.svg', 'webui-icon-180.png', 'webui-icon-192.png', 'webui-icon-512.png'];
     const filename = url.pathname.endsWith('/diagram-renderer') ? 'webui-mermaid-frame.html' : url.pathname.endsWith('/manifest.webmanifest') ? 'webui-manifest.webmanifest' : staticFiles.find(name => url.pathname.endsWith('/' + name)) || 'webui.html';
     const contentType = filename.endsWith('.js') ? 'text/javascript' : filename.endsWith('.css') ? 'text/css' : filename.endsWith('.png') ? 'image/png' : filename.endsWith('.svg') ? 'image/svg+xml' : filename.endsWith('.webmanifest') ? 'application/manifest+json' : 'text/html';
     const csp = filename === 'webui-mermaid-frame.html' ? "default-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'; object-src 'none'; connect-src 'none'; script-src https://webui.test/tgw/webui/static/webui-mermaid-runtime.js; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; frame-src 'none'; worker-src 'none'; sandbox allow-scripts" : "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
@@ -1057,14 +1057,16 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     assert.equal(await page.locator('[data-item-id="reason-blank-a"] details, [data-item-id="reason-blank-a"] summary').count(), 0, 'Whitespace and ANSI controls do not create an empty reasoning expander');
     assert.doesNotMatch(await page.locator('#messages').textContent(), /UNEXPOSED_RAW_REASONING|UNEXPOSED_REASONING_TEXT/, 'Raw reasoning is never substituted for a missing public summary');
     assert.match(await page.locator('[data-item-id="reason-a"] summary').textContent(), /Reasoning complete/i, 'Completed public reasoning keeps an accurately labelled expander');
-    for (const [id, action] of [['started', 'Started'], ['interacted', 'Interacted with'], ['interrupted', 'Interrupted'], ['completed', 'Completed']]) {
-      const item = page.locator('[data-item-id="agent-' + id + '-a"]');
-      assert.match(await item.textContent(), new RegExp(action), 'Native sub-agent activity displays its ' + id + ' action');
-      assert.match(await item.textContent(), /\/root\/reviewer/, 'Sub-agent activity identifies the originating agent');
-      assert.equal(await item.locator('details, summary').count(), 0, 'A native sub-agent activity without a body has no empty expander');
-    }
-    assert.equal(await page.locator('[data-item-id="agent-started-a"] img').count(), 0, 'Agent paths remain escaped text even when they contain HTML');
-    assert.match(await page.locator('[data-item-id="agent-fallback-a"]').textContent(), /child-without-path/, 'An agent without a path is identified by its native thread ID');
+    const agentHistory = page.locator('[data-item-id="subagents:new-a"]');
+    assert.equal(await agentHistory.locator('details[open]').count(), 0, 'Historical subagents default to a collapsed summary');
+    assert.match(await agentHistory.locator('summary').textContent(), /2 done/, 'Lifecycle events are grouped by agent, not counted as agents');
+    assert.equal(await agentHistory.locator('li').count(), 2);
+    assert.equal(await page.locator('#subagent-dock').isVisible(), false, 'Completed history never pins a live roster');
+    await agentHistory.locator('summary').click();
+    assert.match(await agentHistory.textContent(), /\/root\/reviewer/, 'The history identifies the originating agent');
+    assert.equal(await agentHistory.locator('img').count(), 0, 'Agent paths remain escaped text even when they contain HTML');
+    assert.match(await agentHistory.textContent(), /child-without-path/, 'An agent without a path is identified by its native thread ID');
+    await agentHistory.locator('summary').click();
     assert.match(await page.locator('[data-item-id="agent-future-a"]').textContent(), /Agent activity.*\/root\/future-agent/s, 'An unfamiliar agent action still identifies the agent clearly');
     assert.doesNotMatch(await page.locator('[data-item-id="agent-future-a"]').textContent(), /UNEXPOSED_AGENT_OUTPUT/, 'Agent activity never falls back to unrecognized raw output fields');
     const savedSearch = page.locator('[data-item-id="search-a"]');

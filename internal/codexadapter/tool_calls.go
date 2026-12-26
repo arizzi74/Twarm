@@ -47,6 +47,11 @@ func toolCallText(params json.RawMessage) string {
 	case "mcpToolCall":
 		return callDetails(qualifiedTool(item.Server, item.Tool, "mcpToolCall"), toolArguments(item.Arguments))
 	case "dynamicToolCall":
+		// Agent launches carry a private delegation prompt. Even when a
+		// runtime omits lifecycle metadata, keep it out of the fallback card.
+		if item.Namespace == "claude" && (item.Tool == "Agent" || item.Tool == "Task" || item.Tool == "backgroundTask") {
+			return "claude." + item.Tool
+		}
 		return callDetails(qualifiedTool(item.Namespace, item.Tool, "dynamicToolCall"), toolArguments(item.Arguments))
 	case "fileChange":
 		lines := make([]string, 0, len(item.Changes))

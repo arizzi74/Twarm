@@ -41,6 +41,7 @@ type Connection struct {
 	snapshot        func() []protocol.Runtime
 	onCommand       func(context.Context, protocol.Command) (protocol.CommandAck, error)
 	observeWebUI    func(context.Context, protocol.Runtime, protocol.Session) error
+	subagentsWebUI  func(protocol.Runtime, protocol.Session) *subagentSnapshot
 	uploadWebUI     func(context.Context, protocol.Runtime, protocol.Session, protocol.WebUIUpload) (protocol.WebUIUploadResult, error)
 	commandWebUI    func(context.Context, protocol.Runtime, protocol.Session, string, string) (protocol.Result, error)
 	historyWebUI    func(context.Context, protocol.Runtime, protocol.Session, webUIHistoryRequest) (json.RawMessage, error)

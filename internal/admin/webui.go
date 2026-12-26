@@ -43,6 +43,7 @@ func (s *Server) webuiRoutes() {
 		{"webui-command-ui.js", "application/javascript; charset=utf-8"},
 		{"webui-drafts.js", "application/javascript; charset=utf-8"},
 		{"webui-live-voice.js", "application/javascript; charset=utf-8"},
+		{"webui-subagents.js", "application/javascript; charset=utf-8"},
 	} {
 		s.mux.HandleFunc("/tgw/webui/static/"+asset.name, func(w http.ResponseWriter, r *http.Request) {
 			serveAsset(w, r, "static/"+asset.name, asset.contentType)

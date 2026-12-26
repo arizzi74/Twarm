@@ -104,7 +104,7 @@ func TestMultisessionToolProgressKeepsOneMessageAndMonospaceBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if telegramTextLength(message.Text) > 4000 || !message.DisableNotification || !strings.HasSuffix(message.Text, "… (truncated)") {
+	if telegramTextLength(message.Text) > 104+telegramTextLength("🟩 Session 🧪\n\n") || !message.DisableNotification || !strings.HasSuffix(message.Text, "…") {
 		t.Fatalf("invalid tool progress: %+v", message)
 	}
 	if len(message.Entities) != 2 || message.Entities[0].Type != "bold" || message.Entities[1].Type != "pre" || message.Entities[1].Offset != telegramTextLength("🟩 Session 🧪\n\n") || message.Entities[1].Offset+message.Entities[1].Length != telegramTextLength(message.Text) {

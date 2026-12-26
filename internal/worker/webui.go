@@ -830,6 +830,17 @@ func (r *webUIRelay) serverMessage(data []byte) ([]byte, error) {
 					return nil, errors.New("web UI observer is not ready")
 				}
 				r.resumed = true
+				if read := r.pool.c.subagentsWebUI; read != nil {
+					if snapshot := read(r.runtime, r.session); snapshot != nil {
+						var fields map[string]json.RawMessage
+						if err := json.Unmarshal(rpc.Result, &fields); err != nil {
+							return nil, err
+						}
+						fields["subagentSnapshot"], _ = json.Marshal(snapshot)
+						rpc.Result, _ = json.Marshal(fields)
+						return json.Marshal(rpc)
+					}
+				}
 			}
 		}
 		return data, nil

@@ -559,7 +559,12 @@ func (s *Sender) renderEvent(ctx context.Context, row registry.Delivery) (string
 			return "", nil, errors.New("render progress output: missing turn or message")
 		}
 		if event.Kind == "tool_progress_message" {
-			return "🔧 " + identity + "\n\n" + strings.TrimSpace(result.Text), nil, nil
+			// Single-session chats already identify the session, and multisession
+			// delivery supplies its own header. Keep the ephemeral slot small.
+			if result.State == "subagents" {
+				return "🔀 " + strings.TrimSpace(result.Text), nil, nil
+			}
+			return "🔧 " + strings.TrimSpace(result.Text), nil, nil
 		}
 		return "⏳ " + identity + "\n\n" + strings.TrimSpace(result.Text), nil, nil
 	case "final_agent_message", "turn_completed":

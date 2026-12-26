@@ -120,6 +120,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 	conn.observeWebUI = a.observeWebUISession
+	conn.subagentsWebUI = a.webUISubagents
 	conn.commandWebUI = a.executeWebUICommand
 	conn.uploadWebUI = a.saveWebUIUpload
 	conn.questionsWebUI = a.webUIQuestions
@@ -685,6 +686,7 @@ type sessionActor struct {
 	hasFinalAnswer                  bool
 	turnErrorMessage                string
 	toolItems                       map[string]struct{}
+	subagents                       subagentProgress
 	userItems                       map[string]struct{}
 	userPrompts                     []codexadapter.UserPrompt
 	asyncQuestions                  map[string]protocol.Approval
@@ -1210,6 +1212,7 @@ func (s *sessionActor) resetMessages() {
 	s.hasFinalAnswer = false
 	s.turnErrorMessage = ""
 	s.toolItems = nil
+	s.subagents.current.Store(nil)
 	s.userItems = nil
 	s.userPrompts = nil
 }
@@ -1219,6 +1222,9 @@ func (s *sessionActor) event(event codexadapter.Event) {
 		return
 	}
 	s.observeWebUIHistory(event)
+	if s.observeSubagent(event) {
+		return
+	}
 	if event.Kind == "thread_deleted" {
 		s.deleted()
 		return
@@ -1314,11 +1320,9 @@ func (s *sessionActor) event(event codexadapter.Event) {
 		if runes := []rune(text); len(runes) > maxToolProgressRunes {
 			text = string(runes[:maxToolProgressRunes-1]) + "…"
 		}
-		result := protocol.Result{TurnID: event.TurnID, Text: text}
-		if s.activeCommand != nil {
-			result.CommandID = s.activeCommand.ID
+		if !s.subagents.current.Load().running() {
+			s.emitToolProgress(event.TurnID, text, "")
 		}
-		s.agent.report(s.agent.emit(s.runtime, s.session.ID, "tool_progress_message", result))
 	case "agent_message_completed":
 		if event.TurnID == "" || event.TurnID != s.session.ActiveTurnID {
 			return

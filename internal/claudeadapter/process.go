@@ -652,6 +652,11 @@ func (p *process) handle(data []byte) {
 		if json.Unmarshal(envelope.Message.Content, &content) != nil {
 			return
 		}
+		// Publish the task before completing its launch tool. An asynchronous
+		// launch result is not the final result of the agent.
+		if len(content) == 1 && content[0].Type == "tool_result" {
+			p.observeToolLifecycle(t, envelope.ToolUseResult, content[0].ToolUseID)
+		}
 		for _, block := range content {
 			if block.Type == "tool_result" {
 				if item := p.tools[block.ToolUseID]; item != nil {
@@ -663,9 +668,6 @@ func (p *process) handle(data []byte) {
 					delete(p.tools, block.ToolUseID)
 				}
 			}
-		}
-		if len(content) == 1 && content[0].Type == "tool_result" {
-			p.observeToolLifecycle(t, envelope.ToolUseResult, content[0].ToolUseID)
 		}
 		if err := p.server.save(t); err != nil {
 			p.stop()
@@ -815,6 +817,14 @@ func (p *process) textDelta(t *savedThread, id, text string) {
 
 func (p *process) notifyItem(t *savedThread, method string, item map[string]any) {
 	if t.active() != nil {
+		switch item["tool"] {
+		case "Agent", "Task", "backgroundTask":
+			if method == "item/started" && item["startedAtMs"] == nil {
+				item["startedAtMs"] = time.Now().UnixMilli()
+			} else if method == "item/completed" {
+				item["completedAtMs"] = time.Now().UnixMilli()
+			}
+		}
 		p.server.broadcast(method, map[string]any{"threadId": t.ID, "turnId": t.active().ID, "item": item})
 	}
 }
