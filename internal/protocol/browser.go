@@ -5,11 +5,36 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"unicode/utf8"
 )
 
 // Every screen socket is paired once with an authenticated worker request.
 // This ID is never passed to the public Web UI or persisted for replay.
 const BrowserChannelHeader = "X-Twarm-Browser-Channel"
+
+const BrowserClipboardLimit = 16 << 10
+
+// Clipboard commands use text frames only on a live controller's screen
+// socket. The first newline separates the verb from unmodified UTF-8 text.
+func ValidBrowserClipboardFrame(data []byte, fromController bool) bool {
+	verb, text, hasText := bytes.Cut(data, []byte{'\n'})
+	if hasText {
+		want := "copied"
+		if fromController {
+			want = "paste"
+		}
+		return string(verb) == want && len(text) > 0 && len(text) <= BrowserClipboardLimit &&
+			utf8.Valid(text) && bytes.IndexByte(text, 0) < 0
+	}
+	if fromController {
+		return string(data) == "copy"
+	}
+	switch string(data) {
+	case "pasted", "empty", "unavailable", "too-large":
+		return true
+	}
+	return false
+}
 
 // BrowserRequest is assembled on the gateway, never forwarded from a viewer.
 // Executables, install commands, paths and network addresses are not inputs.
@@ -35,11 +60,12 @@ func DecodeBrowserRequest(raw json.RawMessage) (BrowserRequest, error) {
 
 // BrowserStatus contains no credentials, screenshots, command output or host paths.
 type BrowserStatus struct {
-	State    string   `json:"state"`
-	Missing  []string `json:"missing,omitempty"`
-	Message  string   `json:"message,omitempty"`
-	Position int      `json:"position,omitempty"`
-	Human    bool     `json:"human,omitempty"`
+	State     string   `json:"state"`
+	Missing   []string `json:"missing,omitempty"`
+	Message   string   `json:"message,omitempty"`
+	Position  int      `json:"position,omitempty"`
+	Human     bool     `json:"human,omitempty"`
+	Clipboard bool     `json:"clipboard,omitempty"` // worker supports explicit controller-only transfers
 }
 
 func (s BrowserStatus) Valid() bool {

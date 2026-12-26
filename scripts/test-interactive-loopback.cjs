@@ -34,15 +34,15 @@ async function run() {
       await page.getByRole('button', {name: 'Stop browser', exact: true}).click();
       await page.locator('#browser-dock').waitFor({state: 'hidden'});
     };
-    const agent = async (session, status = 200, navigate = false) => {
-      const response = await context.request.get(origin + '/test/browser?session=' + session + (navigate ? '&nav' : ''));
+    const agent = async (session, status = 200, action = '') => {
+      const response = await context.request.get(origin + '/test/browser?session=' + session + (action ? '&' + action : ''));
       const text = await response.text();
       assert.equal(response.status(), status, text);
       return text;
     };
 
     const a = await open(first);
-    await agent(first, 200, true);
+    await agent(first, 200, 'nav');
     assert.match(await agent(first), /Click to verify/);
     const b = await open(second);
     assert.doesNotMatch(await agent(second), /Click to verify/);
@@ -65,9 +65,69 @@ async function run() {
     const x = box.x + box.width * .15, y = box.y + box.height * .45;
     if (mobile) await a.touchscreen.tap(x, y);
     else await a.mouse.click(x, y);
+
+    // Headless Chromium has a private clipboard. For WebKit, where Playwright
+    // cannot grant clipboard access, exercise native paste in the masked field.
+    if (mobile) {
+      await a.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {value: {
+          async write(items) { window.copied = await (await items[0].getType('text/plain')).text(); },
+          async writeText(text) { window.copied = text; },
+          async readText() { throw new DOMException('Denied', 'NotAllowedError'); },
+        }});
+      });
+    } else await context.grantPermissions(['clipboard-read','clipboard-write'], {origin});
+    const copied = () => a.evaluate(mock => mock ? window.copied : navigator.clipboard.readText(), mobile);
+    const feedback = async expected => {
+      const notice = a.locator('#browser-feedback');
+      await notice.waitFor({state:'visible', timeout:12000});
+      assert.equal(await notice.textContent(), expected);
+    };
+    await a.click('#browser-tab');
+    await a.click('#browser-ctrl');
+    await a.keyboard.press('a');
+    await a.click('#browser-copy');
+    await feedback('Copied to this device');
+    assert.equal(await copied(), 'Twarm café 🎉');
+    await a.click('#browser-tab');
+    if (!mobile) await a.evaluate(() => navigator.clipboard.writeText('Unchanged'));
+    await a.click('#browser-copy');
+    await feedback('Select text in the remote browser first.');
+    assert.equal(await copied(), mobile ? 'Twarm café 🎉' : 'Unchanged');
+    const password = " Tw'armée&=+漢🙌! ";
+    if (!mobile) await a.evaluate(text => navigator.clipboard.writeText(text), password);
+    await a.click('#browser-paste');
+    if (mobile) {
+      const field = a.locator('#browser-paste-text');
+      await field.waitFor();
+      await field.evaluate((el, text) => {
+        const event = new Event('paste',{cancelable:true,bubbles:true});
+        Object.defineProperty(event,'clipboardData',{value:{getData:()=>text}});
+        el.dispatchEvent(event);
+      },password);
+      assert.equal(await field.inputValue(), '');
+    }
+    await feedback('Pasted');
+    if (!mobile) {
+      for (const modifier of ['Control','Meta']) {
+        await canvas.focus();
+        await a.keyboard.press(modifier+'+v');
+        await a.waitForFunction(() => !document.getElementById('browser-paste').disabled, null, {timeout: 8000});
+        await feedback('Pasted');
+      }
+    }
     await a.click('#browser-control');
     await a.getByText('Agent control', {exact: true}).waitFor();
-    assert.match(await agent(first), /Verified by human/);
+    const expected = mobile ? /Exact password received 1\b/ : /Exact password received 3\b/;
+    const before = await agent(first);
+    assert.match(before, expected);
+    assert.match(before, /Clipboard has text/);
+    // A normal Ctrl+V after handoff must not replay the device password.
+    await agent(first, 200, 'checkCleared');
+    const snapshot = await agent(first);
+    assert.match(snapshot, /Verified by human/);
+    assert.match(snapshot, expected);
+    assert.match(snapshot, /Clipboard empty/);
     await stop(a);
     await agent(first, 404);
     assert.doesNotMatch(await agent(second), /Verified by human/);

@@ -26,7 +26,9 @@
       const previous = screen;
       screen = null;
       clearTimeout(previous?.timer);
+      resetShortcuts(previous);
       if (previous?.rfb && !previous.disconnected) previous.rfb.disconnect();
+      else previous?.transport?.close();
       display.replaceChildren();
       el('type').blur(); el('type').value = '';
       el('pan').setAttribute('aria-pressed', 'false');
@@ -68,7 +70,17 @@
         const host = document.createElement('div');
         host.className = 'browser-canvas';
         display.replaceChildren(host);
-        const rfb = client.rfb = new RFB(host, url.href, { shared: true });
+        if (mode === 'control' && status.clipboard) {
+          // Keep the text channel on this exact control lease. Intercept
+          // replies before noVNC sees them. Its RFB stream stays binary.
+          client.transport = new WebSocket(url.href);
+          client.transport.addEventListener('message', event => {
+            if (typeof event.data !== 'string') return;
+            event.stopImmediatePropagation();
+            if (valid()) client.reply?.(event.data);
+          });
+        }
+        const rfb = client.rfb = new RFB(host, client.transport || url.href, { shared: true });
         rfb.viewOnly = mode !== 'control';
         rfb.scaleViewport = true;
         rfb.background = 'transparent';
@@ -106,7 +118,7 @@
       el('zoom').textContent = screen?.rfb?.scaleViewport ? '1:1' : 'Fit';
       el('zoom').title = screen?.rfb?.scaleViewport ? 'Actual size · drag to pan' : 'Fit to panel';
       el('pan').hidden = !live || !control || screen?.rfb?.scaleViewport;
-      el('keys').hidden = !live || !control;
+      el('shortcuts').hidden = !live || !control;
       el('control').hidden = !live || !controls();
       el('control').textContent = control ? 'Return to agent' : 'Take control';
       el('control').disabled = !!(status?.human && !control);
@@ -338,7 +350,7 @@
     });
     el('back').addEventListener('click', () => { confirming = false; read('status'); });
     dock.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !display.contains(event.target) && event.target !== el('type')) hide();
+      if (event.key === 'Escape' && !event.defaultPrevented && !display.contains(event.target) && event.target !== el('type') && !pasteDialog.open) hide();
     });
     split.addEventListener('change', layout);
     window.addEventListener('pagehide', pause);
@@ -376,29 +388,215 @@
       el('pan').setAttribute('aria-pressed', String(rfb.dragViewport));
     });
 
-    // A canvas cannot summon a phone keyboard. Use a short-lived text input
-    // and send individual key events, with no clipboard or draft integration.
-    const input = el('type');
-    el('keys').addEventListener('click', () => {
-      if (!inControl()) return;
+    const input = el('type'), pasteDialog = el('paste-dialog'), pasteField = el('paste-text');
+    let feedbackTimer, pasteTimer, ctrl = false;
+    const controlling = client => client && client === screen && inControl() && controls() && mayWatch(target);
+    function feedback(message = '') {
+      clearTimeout(feedbackTimer);
+      el('feedback').textContent = message;
+      el('feedback').hidden = !message;
+      if (message) feedbackTimer = setTimeout(() => feedback(), 3200);
+    }
+    function armCtrl(enabled) {
+      ctrl = enabled;
+      el('ctrl').setAttribute('aria-pressed', String(ctrl));
+    }
+    function closePaste() {
+      clearTimeout(pasteTimer);
+      pasteField.value = '';
+      el('paste-send').disabled = true;
+      if (pasteDialog.open) pasteDialog.close();
+    }
+    function resetShortcuts(client) {
+      armCtrl(false);
+      closePaste();
+      feedback();
+      client?.cancelRead?.();
+      client?.reply?.('');
+      el('copy').disabled = el('paste').disabled = false;
+    }
+    function startClipboard() {
+      armCtrl(false);
+      if (!controlling(screen) || screen.transferring) return;
+      if (!screen.transport) {
+        feedback('Update this worker to use Copy and Paste.');
+        return;
+      }
+      screen.transferring = true;
+      el('copy').disabled = el('paste').disabled = true;
+      feedback();
+      return screen;
+    }
+    function endClipboard(client) {
+      client.transferring = false;
+      if (client !== screen) return;
+      el('copy').disabled = el('paste').disabled = false;
+      if (controlling(client) && !pasteDialog.open && (document.activeElement === document.body ||
+          document.activeElement === el('copy') || document.activeElement === el('paste'))) {
+        client.rfb.focus({preventScroll:true});
+      }
+    }
+
+    // One operation per socket. Do not retry a timed-out paste or accept
+    // late replies on another controller's connection.
+    function exchange(client, command) {
+      return new Promise((resolve, reject) => {
+        if (!controlling(client) || client.transport.readyState !== WebSocket.OPEN) return reject();
+        const timer = setTimeout(() => {
+          if (screen === client) client.transport.close();
+          client.reply?.('');
+        }, 8000);
+        client.reply = result => {
+          clearTimeout(timer);
+          client.reply = null;
+          if (!controlling(client) || !result) reject();
+          else resolve(result);
+        };
+        try { client.transport.send(command); } catch { client.reply(''); }
+      });
+    }
+    // Permission prompts can outlive the original field. Discard a delayed
+    // read if the user interacts again or relinquishes this controller.
+    const cancelRead = () => screen?.cancelRead?.();
+    document.addEventListener('pointerdown', cancelRead, true);
+    document.addEventListener('keydown', cancelRead, true);
+    async function pasteText(text) {
+      const client = startClipboard();
+      if (!client) return;
+      try {
+        if (typeof text !== 'string') {
+          try {
+            const canceled = new Promise(resolve => { client.cancelRead = () => resolve(null); });
+            text = await Promise.race([navigator.clipboard.readText(), canceled]);
+          } catch {
+            if (!controlling(client)) return;
+            // Native Paste still works on devices that refuse readText().
+            pasteDialog.showModal();
+            pasteField.focus();
+            pasteTimer = setTimeout(closePaste, 30000);
+            return;
+          } finally { client.cancelRead = null; }
+        }
+        if (!controlling(client)) return;
+        if (text === null) { feedback('Paste canceled. Focus the field and try again.'); return; }
+        if (!text || text.includes('\0')) { feedback('The clipboard has no usable text.'); return; }
+        if (new TextEncoder().encode(text).length > 16384) { feedback('Paste up to 16 KiB of text at a time.'); return; }
+        const reply = await exchange(client, 'paste\n' + text);
+        if (controlling(client)) feedback(reply === 'pasted' ? 'Pasted' : 'Paste failed. Focus the remote field and try again.');
+      } catch {
+        if (controlling(client)) feedback('Paste interrupted. Check the remote field.');
+      } finally { endClipboard(client); }
+    }
+    async function copyText() {
+      const client = startClipboard();
+      if (!client) return;
+      let error = 'Cannot copy to this device. Check clipboard permissions.';
+      const text = exchange(client, 'copy').then(reply => {
+        if (!reply.startsWith('copied\n') || reply.length === 7) {
+          error = reply === 'too-large' ? 'Select up to 16 KiB of text.' : 'Select text in the remote browser first.';
+          throw new Error();
+        }
+        if (!controlling(client)) throw new Error();
+        return reply.slice(7);
+      });
+      try {
+        if (window.ClipboardItem && navigator.clipboard?.write) {
+          // WebKit requires write() during the tap. Defer only the data
+          // until the remote browser has acknowledged a fresh selection.
+          const data = text.then(value => new Blob([value], {type:'text/plain'}));
+          data.catch(() => {}); // The device may reject access before reading the item.
+          await navigator.clipboard.write([new ClipboardItem({'text/plain':data})]);
+        } else {
+          const value = await text;
+          if (controlling(client)) await navigator.clipboard.writeText(value);
+        }
+        if (controlling(client)) feedback('Copied to this device');
+      } catch {
+        if (controlling(client)) feedback(error);
+      } finally {
+        // A permission denial can precede the reply. Drain this request
+        // before letting the next shortcut use the same connection.
+        await text.catch(() => {});
+        endClipboard(client);
+      }
+    }
+    function nativePaste(event) {
+      const text = event.clipboardData?.getData('text/plain');
+      // Some password managers only allow the OS to fill a secure field.
+      if (!text && event.target === pasteField) return;
+      event.preventDefault();
+      if (pasteDialog.open) closePaste();
+      pasteText(text || '');
+    }
+    el('paste').addEventListener('click', () => pasteText());
+    el('copy').addEventListener('click', copyText);
+    pasteDialog.addEventListener('cancel', closePaste);
+    el('paste-cancel').addEventListener('click', closePaste);
+    pasteField.addEventListener('paste', nativePaste);
+    pasteField.addEventListener('input', () => { el('paste-send').disabled = !pasteField.value; });
+    el('paste-send').addEventListener('click', () => {
+      const text = pasteField.value;
+      closePaste();
+      pasteText(text);
+    });
+
+    // Ctrl is local until the next key, so a blur or disconnect cannot
+    // strand a modifier on the remote desktop.
+    function keyboard() {
+      if (!controlling(screen)) return;
       input.value = ' ';
       input.focus({preventScroll:true});
       el('keys').setAttribute('aria-pressed', 'true');
+    }
+    function sendKey(key) {
+      if (!controlling(screen)) return;
+      const rfb = screen.rfb;
+      if (!ctrl) { rfb.sendKey(key); return; }
+      armCtrl(false);
+      if (key >= 65 && key <= 90) key += 32;
+      if (key === 99) { copyText(); return; }
+      if (key === 118) { pasteText(); return; }
+      rfb.sendKey(0xffe3, 'ControlLeft', true);
+      try { rfb.sendKey(key); }
+      finally { rfb.sendKey(0xffe3, 'ControlLeft', false); }
+    }
+    el('keys').addEventListener('click', keyboard);
+    el('ctrl').addEventListener('click', () => {
+      if (!controlling(screen)) return;
+      armCtrl(!ctrl);
+      keyboard();
     });
+    el('tab').addEventListener('click', () => {
+      sendKey(0xff09);
+      if (controlling(screen)) screen.rfb.focus({preventScroll:true});
+    });
+    display.addEventListener('pointerdown', () => armCtrl(false), true);
     input.addEventListener('blur', () => { input.value = ''; el('keys').setAttribute('aria-pressed', 'false'); });
-    input.addEventListener('paste', e => e.preventDefault());
+    input.addEventListener('paste', nativePaste);
+    // Keep shortcuts in the remote surface separate from the chat composer.
+    dock.addEventListener('keydown', e => {
+      if (!controlling(screen) || e.isComposing || e.altKey || e.shiftKey ||
+          !(e.metaKey || e.ctrlKey) || (e.target !== input && !display.contains(e.target))) return;
+      const key = e.key.toLowerCase();
+      if (key !== 'v' && key !== 'c') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) key === 'v' ? pasteText() : copyText();
+    }, true);
     input.addEventListener('keydown', e => {
-      if (!inControl() || e.isComposing) return;
+      if (!controlling(screen) || e.isComposing) return;
       const key = { Enter: 0xff0d, Backspace: 0xff08, Tab: 0xff09, Escape: 0xff1b }[e.key];
-      if (key) { e.preventDefault(); screen.rfb.sendKey(key); }
+      if (key) { e.preventDefault(); sendKey(key); }
+      else if (ctrl && e.key.length === 1) { e.preventDefault(); sendKey(e.key.codePointAt(0)); }
     });
     input.addEventListener('input', e => {
-      if (e.isComposing || !inControl()) return;
-      if (e.inputType === 'deleteContentBackward') screen.rfb.sendKey(0xff08);
-      else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') screen.rfb.sendKey(0xff0d);
-      else if (e.inputType !== 'insertFromPaste') for (const char of (e.data || '')) {
+      if (e.isComposing || !controlling(screen)) return;
+      if (e.inputType === 'deleteContentBackward') sendKey(0xff08);
+      else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') sendKey(0xff0d);
+      else if (e.inputType === 'insertFromPaste') pasteText(e.data || '');
+      else for (const char of (e.data || '')) {
         const value = char.codePointAt(0);
-        screen.rfb.sendKey(value <= 255 ? value : value + 0x1000000);
+        sendKey(value <= 255 ? value : value + 0x1000000);
       }
       input.value = ' ';
     });

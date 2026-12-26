@@ -155,8 +155,9 @@ func (s *Server) webuiBrowserView(w http.ResponseWriter, r *http.Request, creden
 		return
 	}
 	viewer.SetReadLimit(64 << 10)
-	// Only a bounded, transient binary pipe. No RFB bytes enter the JSON relay,
-	// event store, transcript, log or a worker command.
+	// Only the controller can exchange explicit clipboard text frames. They
+	// stay on the same transient socket as the binary screen, outside chat,
+	// worker commands, the event store and logs.
 	var screen *websocket.Conn
 	paired := make(chan struct{})
 	var group sync.WaitGroup
@@ -164,7 +165,11 @@ func (s *Server) webuiBrowserView(w http.ResponseWriter, r *http.Request, creden
 		defer cancel()
 		for {
 			kind, b, err := from.Read(ctx)
-			if err != nil || kind != websocket.MessageBinary || len(b) == 0 {
+			if err != nil || len(b) == 0 {
+				return
+			}
+			if kind != websocket.MessageBinary && (mode != "control" || kind != websocket.MessageText ||
+				!protocol.ValidBrowserClipboardFrame(b, from == viewer)) {
 				return
 			}
 			if to == nil {
@@ -178,8 +183,11 @@ func (s *Server) webuiBrowserView(w http.ResponseWriter, r *http.Request, creden
 				}
 			}
 			deadline, done := context.WithTimeout(ctx, 10*time.Second)
-			err = to.Write(deadline, websocket.MessageBinary, b)
+			err = to.Write(deadline, kind, b)
 			done()
+			if kind == websocket.MessageText {
+				clear(b)
+			}
 			if err != nil {
 				return
 			}

@@ -49,3 +49,36 @@ func TestBrowserStatusValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserClipboardFrame(t *testing.T) {
+	boundary := strings.Repeat("é", BrowserClipboardLimit/2)
+	for _, tc := range []struct {
+		data               string
+		controller, worker bool
+	}{
+		{"copy", true, false},
+		{"paste\n \n\t漢🔑 ", true, false},
+		{"paste\n" + boundary, true, false},
+		{"copied\n" + boundary, false, true},
+		{"pasted", false, true},
+		{"empty", false, true},
+		{"too-large", false, true},
+		{"unavailable", false, true},
+		{"paste\n" + boundary + "X", false, false},
+		{"copied\n" + boundary + "X", false, false},
+		{"paste\n", false, false},
+		{"paste\nabc\x00", false, false},
+		{"paste\n\xff", false, false},
+		{"copied\n", false, false},
+		{"copied\n\xff", false, false},
+		{"copy\nextra", false, false},
+		{"paste", false, false},
+		{"pasted\nextra", false, false},
+		{"", false, false},
+	} {
+		data := []byte(tc.data)
+		if ValidBrowserClipboardFrame(data, true) != tc.controller || ValidBrowserClipboardFrame(data, false) != tc.worker {
+			t.Errorf("unexpected clipboard frame validation for %d bytes", len(data))
+		}
+	}
+}

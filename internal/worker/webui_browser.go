@@ -3,7 +3,6 @@ package worker
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"time"
 
@@ -107,7 +106,7 @@ func (p *webUIRelays) openBrowser(f protocol.WebUIFrame) {
 		}
 		control := q.Action == "control"
 		paired := false
-		_ = p.c.browsers.View(ctx, target, control, func(ctx context.Context, socket net.Conn) error {
+		_ = p.c.browsers.View(ctx, target, control, func(ctx context.Context, socket interactive.Screen) error {
 			token, err := readEnrollmentToken(p.c.cfg.TokenFile)
 			if err != nil {
 				return err
@@ -120,7 +119,7 @@ func (p *webUIRelays) openBrowser(f protocol.WebUIFrame) {
 				return err
 			}
 			paired = true
-			return interactive.RelayScreen(ctx, screen, socket, control)
+			return socket.Relay(ctx, screen)
 		})
 		if !paired && ctx.Err() == nil {
 			p.fail(f.ID, "Browser unavailable or already controlled.")

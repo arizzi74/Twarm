@@ -63,7 +63,7 @@ restoration, worker settings, gateway settings and user accounts.
 | Use advanced voice mode | Start GPT Live calls when enabled by an administrator. Calls use the gateway’s configured OpenAI account. Session listing, switching and history stay within that user’s access. |
 | Bind Telegram bots | Attach, detach or move an existing bot between accessible sessions. A bot attached to a hidden session is unavailable. Telegram account and chat allowlists stay separate. |
 | View Interactive Browser | Watch a running browser in an accessible session. The screen may show signed-in pages or private information. |
-| Control Interactive Browser | Start or stop the session’s browser, take the keyboard and pointer, and return control to the agent. Includes viewing. Only administrators can approve installation on the worker. |
+| Control Interactive Browser | Start or stop the session’s browser, take the keyboard and pointer, copy or paste text while in control, and return control to the agent. Includes viewing. Only administrators can approve installation on the worker. |
 
 **Share only with people you trust to use the worker.** An agent runs with
 its existing system permissions. Session sharing controls what the gateway

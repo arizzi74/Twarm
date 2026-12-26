@@ -18,13 +18,19 @@ import (
 
 func testScreen(t *testing.T, ctx context.Context, control bool) (*websocket.Conn, net.Conn, <-chan error) {
 	t.Helper()
+	return testScreenWith(t, ctx, Screen{control: control})
+}
+
+func testScreenWith(t *testing.T, ctx context.Context, screen Screen) (*websocket.Conn, net.Conn, <-chan error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	worker, desktop := net.Pipe()
+	screen.Conn = worker
 	done := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err == nil {
-			err = RelayScreen(ctx, conn, worker, control)
+			err = screen.Relay(ctx, conn)
 		}
 		done <- err
 	}))
@@ -136,7 +142,64 @@ func TestRelayScreenRejectsInvalidClientData(t *testing.T) {
 	}
 }
 
-func TestRelayScreenRejectsNonBinaryAndOversized(t *testing.T) {
+func TestRelayScreenClipboard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		control bool
+		prefix  string
+		want    string
+		allowed bool
+	}{
+		{"controller", true, rfbInit + rfbKey, rfbInit + rfbKey, true},
+		{"viewer", false, rfbInit, rfbInit, false},
+		{"no handshake", true, "", "", false},
+		{"partial packet", true, rfbInit + rfbPointer[:2], rfbInit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			const request = "paste\nQ &\t🚀"
+			screen := Screen{control: tc.control, transfer: func(_ context.Context, _ net.Conn, data []byte) ([]byte, error) {
+				if !tc.allowed || string(data) != request {
+					t.Error("unexpected clipboard transfer")
+				}
+				return []byte("pasted"), nil
+			}}
+			client, desktop, done := testScreenWith(t, ctx, screen)
+			if tc.prefix != "" {
+				if err := client.Write(ctx, websocket.MessageBinary, []byte(tc.prefix)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := client.Write(ctx, websocket.MessageText, []byte(request)); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(tc.want))
+			if _, err := io.ReadFull(desktop, got); err != nil || string(got) != tc.want {
+				t.Fatalf("invalid RFB prefix, err %v", err)
+			}
+			if !tc.allowed {
+				if err := <-done; !errors.Is(err, errInvalidRFB) {
+					t.Fatalf("unexpected error %v", err)
+				}
+				return
+			}
+			kind, reply, err := client.Read(ctx)
+			if err != nil || kind != websocket.MessageText || string(reply) != "pasted" {
+				t.Fatalf("missing clipboard reply: %v", err)
+			}
+			if err := client.Write(ctx, websocket.MessageBinary, []byte(rfbRequest)); err != nil {
+				t.Fatal(err)
+			}
+			got = make([]byte, len(rfbRequest))
+			if _, err := io.ReadFull(desktop, got); err != nil || string(got) != rfbRequest {
+				t.Fatal("clipboard text entered the RFB stream")
+			}
+		})
+	}
+}
+
+func TestRelayScreenRejectsNonBinaryHandshakeAndOversized(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		kind websocket.MessageType

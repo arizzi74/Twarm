@@ -373,6 +373,28 @@ enter `/browser` in the Web UI.
    browser and discard the temporary profile. The usual agent-managed behavior
    resumes on the next prompt.
 
+While **You have control**, the toolbar includes these shortcuts alongside
+the keyboard button.
+
+| Button | How to use it |
+| --- | --- |
+| **Ctrl** | Tap once, then type a key. For example, **Ctrl** then **A** selects all. Tap **Ctrl** again to cancel. |
+| **Tab** | Move to the next field on the remote page. |
+| **Copy** | Select text in the remote browser, then copy it to your device. |
+| **Paste** | Focus the remote field first. Tap **Paste** and approve your device’s clipboard prompt if asked. |
+
+If direct clipboard access is unavailable, use your device’s Paste action
+in the masked field. Text pasted there is sent immediately. If you type or
+autofill the field, select **Paste** to send it. **Cancel** clears the field.
+Use **Ctrl+C** or **Ctrl+V** on a physical keyboard, or **⌘C** and **⌘V** on Mac,
+while the remote screen has focus.
+
+Copy and Paste transfer plain text up to 16 KiB per action. Twarm does
+not synchronize clipboards or add the transferred text to chat. For passwords,
+check the destination and finish signing in before returning control. The
+website receives what you paste, and anyone viewing the session can see
+whatever the page displays. Your device retains its own clipboard contents.
+
 Each running browser has a separate display, profile and Playwright connection.
 By default two can run per worker. Additional sessions wait for a free slot.
 A browser closes after 15 minutes without a connected viewer or an agent

@@ -299,7 +299,7 @@ func (r *room) run(job *installation) {
 	}
 	m.mu.Lock()
 	r.desktop = d
-	r.status = protocol.BrowserStatus{State: "running"}
+	r.status = protocol.BrowserStatus{State: "running", Clipboard: d.clipboard.path != ""}
 	r.lastUse = time.Now()
 	m.mu.Unlock()
 	ticker := time.NewTicker(10 * time.Second)
@@ -371,14 +371,14 @@ func (m *Manager) endpoint(profile, thread string) string {
 	return ""
 }
 
-func (m *Manager) View(ctx context.Context, t Target, control bool, fn func(context.Context, net.Conn) error) error {
+func (m *Manager) View(ctx context.Context, t Target, control bool, fn func(context.Context, Screen) error) error {
 	m.mu.Lock()
 	r := m.rooms[t.SessionID]
 	if r == nil || r.target != t || r.status.State != "running" || r.desktop == nil || r.ctx.Err() != nil || r.viewers >= 4 || control && r.status.Human {
 		m.mu.Unlock()
 		return errors.New("Browser unavailable or already controlled.")
 	}
-	path := r.desktop.screen
+	d := r.desktop
 	r.viewers++
 	if control {
 		r.status.Human = true
@@ -408,10 +408,14 @@ func (m *Manager) View(ctx context.Context, t Target, control bool, fn func(cont
 			return errors.New("The browser is finishing an agent action.")
 		}
 	}
-	socket, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", path)
+	socket, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", d.screen)
 	if err != nil {
 		return errors.New("The browser display is unavailable.")
 	}
 	defer socket.Close()
-	return fn(ctx, socket)
+	screen := Screen{Conn: socket, control: control}
+	if control && d.clipboard.path != "" {
+		screen.transfer = d.clipboard.transfer
+	}
+	return fn(ctx, screen)
 }

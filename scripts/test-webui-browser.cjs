@@ -47,7 +47,7 @@ async function setup(page, user) {
         effects.states[id]='installing';
       }
       if (action === 'stop') effects.states[id]='default';
-      return route.fulfill({json:{state:effects.states[id],position:effects.states[id]==='waiting'?2:0,...allowed}});
+      return route.fulfill({json:{state:effects.states[id],position:effects.states[id]==='waiting'?2:0,clipboard:!effects.oldScreen,...allowed}});
     }
     if (pathname.startsWith('/tgw/api/')) return route.fulfill({json:{}});
     const file=pathname.includes('/static/')?path.basename(pathname):'webui.html';
@@ -79,13 +79,26 @@ async function setup(page, user) {
       if (!size[2]) {size.pop();size[1]&=127;}
       return [0,0,0,1, 0,0,0,0, 5,0,3,32, 0,0,0,7, 144, ...size, ...data];
     }
-    window.WebSocket=class {
+    // Keep tests independent of the host clipboard and its permissions.
+    window.device={text:'',reads:0,writes:0,transfers:[],reply:'copied\nExample',deny:false};
+    Object.defineProperty(navigator,'clipboard',{value:{
+      async readText() {
+        device.reads++;
+        if (device.deny) throw new DOMException('Denied','NotAllowedError');
+        if (device.hold) return new Promise(resolve=>{device.release=resolve;});
+        return device.text;
+      },
+      async write(items) { await this.writeText(await (await items[0].getType('text/plain')).text()); },
+      async writeText(value) { device.writes++; device.text=value; },
+    }});
+    window.WebSocket=class extends EventTarget {
       static OPEN=1;
       static CLOSED=3;
       static CONNECTING=0;
       static CLOSING=2;
       onerror=null; onopen=null; onclose=null; onmessage=null; binaryType='blob'; protocol=''; readyState=0;
       constructor(input) {
+        super();
         const url=new URL(input);
         this.session=url.searchParams.get('session_id');
         if (url.pathname.endsWith('/webui/connect') && url.searchParams.has('browser')) {
@@ -107,6 +120,13 @@ async function setup(page, user) {
       rfb(bytes) { setTimeout(()=>{if(this.readyState===1)this.onmessage?.({data:Uint8Array.from(bytes).buffer});},0); }
       send(raw) {
         if (this.channel) {
+          if (typeof raw==='string') {
+            if (this.channel.mode!=='control') trace.errors.push('Clipboard in viewer mode');
+            device.transfers.push(raw);
+            const data=raw==='copy' ? device.reply : 'pasted';
+            setTimeout(()=>this.dispatchEvent(new MessageEvent('message',{data})),1);
+            return;
+          }
           const c=this.channel, data=Array.from(new Uint8Array(raw));
           if (c.step++===0) this.rfb([1,1]);
           else if (c.step===2) this.rfb([0,0,0,0]);
@@ -133,6 +153,82 @@ async function setup(page, user) {
   }, sessions);
   await page.goto(origin+'/tgw/webui/');
   return effects;
+}
+
+async function checkShortcuts(page, mobile, shot) {
+  const feedback = async message => {
+    await page.waitForFunction(value => {
+      const el=document.querySelector('#browser-feedback');
+      return !el.hidden && el.textContent===value;
+    },message);
+  };
+  assert.ok(await page.isVisible('#browser-shortcuts'));
+  if(mobile) await page.setViewportSize({width:320,height:680});
+  assert.ok(await page.locator('#browser-shortcuts').evaluate(el =>
+    el.scrollWidth <= el.clientWidth && [...el.children].every(b => b.scrollWidth <= b.clientWidth)));
+  if(mobile) await page.setViewportSize({width:390,height:844});
+  await page.click('#browser-ctrl');
+  assert.equal(await page.getAttribute('#browser-ctrl','aria-pressed'),'true');
+  if (mobile) await page.keyboard.insertText('A');
+  else await page.keyboard.press('a');
+  assert.equal(await page.getAttribute('#browser-ctrl','aria-pressed'),'false');
+  await page.click('#browser-tab');
+  assert.deepEqual(await page.evaluate(()=>trace.sockets.at(-1).messages.filter(m=>m[0]===4)
+    .slice(-6).map(m=>[m[1],m[6]*256+m[7]])),[[1,0xffe3],[1,97],[0,97],[0,0xffe3],[1,0xff09],[0,0xff09]]);
+  assert.equal(await page.evaluate(()=>device.reads),0);
+  await page.click('#browser-copy');
+  await feedback('Copied to this device');
+  assert.equal(await page.evaluate(()=>device.text),'Example');
+  await page.evaluate(()=>device.reply='empty');
+  await page.click('#browser-copy');
+  await feedback('Select text in the remote browser first.');
+  assert.equal(await page.evaluate(()=>device.writes),1);
+  const sample=' Q$&!?\n\t漢🔑 ';
+  await page.evaluate(text=>device.text=text,sample);
+  await page.click('#browser-paste');
+  await feedback('Pasted');
+  assert.ok(await page.evaluate(text=>device.transfers.at(-1)==='paste\n'+text,sample));
+  await page.evaluate(()=>device.text='漢'.repeat(6000));
+  await page.click('#browser-paste');
+  await feedback('Paste up to 16 KiB of text at a time.');
+  await page.evaluate(()=>device.text='');
+  await page.click('#browser-paste');
+  await feedback('The clipboard has no usable text.');
+  await page.evaluate(()=>device.deny=true);
+  await page.click('#browser-paste');
+  const field=page.locator('#browser-paste-text');
+  await field.waitFor();
+  assert.equal(await field.getAttribute('type'),'password');
+  await shot(mobile?'mobile-paste':'paste');
+  await field.fill('discard');
+  await page.click('#browser-paste-cancel');
+  assert.equal(await field.inputValue(),'');
+  assert.equal(await page.evaluate(()=>device.transfers.length),3);
+  await page.click('#browser-paste');
+  await field.waitFor();
+  if (mobile) {
+    await field.evaluate((el,text)=>{
+      const event=new Event('paste',{cancelable:true,bubbles:true});
+      Object.defineProperty(event,'clipboardData',{value:{getData:()=>text}});
+      el.dispatchEvent(event);
+    },sample);
+  } else {
+    await field.fill('manual');
+    await page.click('#browser-paste-send');
+  }
+  await feedback('Pasted');
+  assert.equal(await field.inputValue(),'');
+  assert.ok(await page.evaluate(text=>device.transfers.at(-1)==='paste\n'+text,mobile?sample:'manual'));
+  assert.equal(await page.evaluate(()=>device.transfers.length),4);
+  assert.equal(await page.inputValue('#prompt'),'');
+  assert.equal(await page.evaluate(text=>document.body.textContent.includes(text),sample),false);
+  await page.evaluate(()=>{device.deny=false;device.hold=true;});
+  await page.click('#browser-paste');
+  await page.waitForFunction(()=>!!device.release);
+  await page.click('#browser-tab');
+  await feedback('Paste canceled. Focus the field and try again.');
+  await page.evaluate(()=>{device.release('late');device.release=null;});
+  assert.equal(await page.evaluate(()=>device.transfers.length),4);
 }
 
 async function check(browser, mobile) {
@@ -197,6 +293,7 @@ async function check(browser, mobile) {
     await frame();
     assert.equal(effects.library,1);
     await shot(mobile?'mobile-view':'view');
+    assert.equal(await page.isVisible('#browser-shortcuts'),false);
     assert.equal(await page.evaluate(()=>trace.sockets.at(-1).mode),'view');
     assert.deepEqual(await page.evaluate(()=>trace.sockets.at(-1).messages.find(m=>m[0]===0)),
       [0,0,0,0,32,24,0,1,0,255,0,255,0,255,0,8,16,0,0,0]);
@@ -236,7 +333,10 @@ async function check(browser, mobile) {
       await page.keyboard.press('Enter');
     } else await page.keyboard.press('x');
     assert.ok(await page.evaluate(()=>trace.sockets.at(-1).messages.some(m=>m[0]===4)));
+    await checkShortcuts(page,mobile,shot);
     if (!mobile) {
+      await page.click('#browser-paste');
+      await page.waitForFunction(()=>!!device.release);
       // Backgrounding relinquishes control, and resuming can only watch.
       await page.evaluate(()=>{
         Object.defineProperty(document,'hidden',{value:true,configurable:true});
@@ -248,9 +348,18 @@ async function check(browser, mobile) {
       assert.equal(await page.evaluate(()=>trace.sockets.at(-1).mode),'view');
       await page.click('#browser-control');
       await page.getByText('You have control').waitFor();
+      await page.evaluate(()=>device.release('late'));
+      assert.equal(await page.evaluate(()=>device.transfers.length),4);
+    } else {
+      await page.click('#browser-paste');
+      await page.waitForFunction(()=>!!device.release);
     }
     await page.click('#browser-control');
     await page.getByText('Agent control').waitFor();
+    if (mobile) {
+      await page.evaluate(()=>device.release('late'));
+      assert.equal(await page.evaluate(()=>device.transfers.length),4);
+    }
     await frame();
     await page.click('#browser-zoom');
     await page.getByText('Fit',{exact:true}).waitFor();
@@ -280,6 +389,16 @@ async function check(browser, mobile) {
       await route.fulfill({json:{state:'running'}}).catch(()=>{});
       assert.equal(await page.isVisible('#browser-dock'),false);
       assert.equal(await page.evaluate(()=>trace.sockets.length),count);
+      effects.oldScreen=true;
+      effects.states.claude='running';
+      await page.click('#show-browser');
+      await frame();
+      await page.click('#browser-control');
+      await page.getByText('You have control').waitFor();
+      const reads=await page.evaluate(()=>device.reads);
+      await page.click('#browser-paste');
+      await page.getByText('Update this worker to use Copy and Paste.').waitFor();
+      assert.equal(await page.evaluate(()=>device.reads),reads);
     }
     assert.deepEqual(await page.evaluate(()=>trace.calls.filter(m=>m==='turn/start'||m==='turn/steer')),[]);
     assert.deepEqual(await page.evaluate(()=>trace.errors),[]);
@@ -307,6 +426,7 @@ async function checkPermissions(browser) {
       await page.click('#show-browser'); await page.getByText('Agent control').waitFor();
       assert.equal(await page.isVisible('#browser-control'),false);
       assert.equal(await page.isVisible('#browser-stop'),false);
+      assert.equal(await page.isVisible('#browser-shortcuts'),false);
     } else assert.equal(effects.calls,0);
     await page.close();
   }
@@ -318,6 +438,6 @@ async function checkPermissions(browser) {
     await check(browser,false);
     await check(browser,true);
     await checkPermissions(browser);
-    console.log('Interactive browser passed · opt-in, installation, reauthentication, queue, real noVNC rendering, control, mobile, session isolation and permissions.');
+    console.log('Interactive browser passed · opt-in, installation, reauthentication, queue, real noVNC rendering, control, shortcuts, clipboard, mobile, session isolation and permissions.');
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

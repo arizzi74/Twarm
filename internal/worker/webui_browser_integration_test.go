@@ -68,13 +68,30 @@ func TestInteractiveBrowserLoopback(t *testing.T) {
 	}
 	mux.Handle("/", console)
 	demo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, `<title>Twarm test</title><body style="padding:40px;font:30px sans-serif"><h1>Browser on the worker</h1>
-   <button style="width:550px;height:340px;font:40px sans-serif;background:#84c090" onclick="this.innerText='Verified by human'">Click to verify</button></body>`)
+   <button style="width:550px;height:340px;font:40px sans-serif;background:#84c090" onclick="this.innerText='Verified by human'">Click to verify</button>
+   <p><input aria-label="Source" value="Twarm café 🎉">
+   <input type="password" aria-label="Destination" autocomplete="off"></p>
+   <div id="result"></div><div id="clipboard"></div>
+   <script>
+     let received = 0, unexpected = false;
+     const field = document.querySelector('[type=password]');
+     field.onpaste = function (event) {
+       document.getElementById('clipboard').textContent = event.clipboardData.getData('text/plain') ? 'Clipboard has text' : 'Clipboard empty';
+     };
+     field.oninput = function () {
+       if (!this.value) return; // Chromium also fires input for an empty paste.
+       if (this.value === " Tw'armée&=+漢🙌! ") received++;
+       else unexpected = true;
+       document.getElementById('result').textContent = unexpected ? 'Unexpected input' : 'Exact password received ' + received;
+       this.value = '';
+     };
+   </script></body>`)
 	}))
 	defer demo.Close()
-	// Exercise the same socket a local agent would see. Only the fixture page
-	// and a read-only snapshot can be requested by this test route.
+	// Exercise the agent socket with a fixed fixture page, read-only snapshot
+	// and a single Ctrl+V to verify clipboard cleanup after handoff.
 	mux.HandleFunc("GET /test/browser", func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie("__Host-telegramgw-admin")
 		if err != nil || cookie.Value != auth {
@@ -94,6 +111,8 @@ func TestInteractiveBrowserLoopback(t *testing.T) {
 		args := []string{endpoint, "browser_snapshot", "{}"}
 		if r.URL.Query().Has("nav") {
 			args = []string{endpoint, "browser_navigate", fmt.Sprintf(`{"url":%q}`, demo.URL)}
+		} else if r.URL.Query().Has("checkCleared") {
+			args = []string{endpoint, "browser_press_key", `{"key":"Control+v"}`}
 		}
 		w.Header().Set("Content-Type", "text/plain")
 		if err := interactive.BrowserTool(args, strings.NewReader(""), &buf); err != nil {

@@ -186,14 +186,19 @@ func TestWebUIBrowserActionsAndGrants(t *testing.T) {
 
 func checkScreenBytes(t *testing.T, from, to *websocket.Conn, data []byte) {
 	t.Helper()
+	checkScreenFrame(t, from, to, websocket.MessageBinary, data)
+}
+
+func checkScreenFrame(t *testing.T, from, to *websocket.Conn, msg websocket.MessageType, data []byte) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	if err := from.Write(ctx, websocket.MessageBinary, data); err != nil {
+	if err := from.Write(ctx, msg, data); err != nil {
 		t.Fatal(err)
 	}
 	to.SetReadLimit(65536)
 	kind, got, err := to.Read(ctx)
-	if err != nil || kind != websocket.MessageBinary || !bytes.Equal(got, data) {
+	if err != nil || kind != msg || !bytes.Equal(got, data) {
 		t.Fatalf("screen relay returned kind %v, size %d, err %v", kind, len(got), err)
 	}
 }
@@ -238,6 +243,11 @@ func TestWebUIBrowserScreenPairingAndLiveRevocation(t *testing.T) {
 	screen2 := f.browserWorker(f.workerToken, second, 101)
 	checkScreenBytes(t, screen2, control, []byte("separate screen"))
 	checkScreenBytes(t, control, screen2, []byte{5, 0, 0, 42, 0, 17})
+	checkScreenFrame(t, control, screen2, websocket.MessageText, []byte("paste\n café\n\t🔑 "))
+	checkScreenFrame(t, screen2, control, websocket.MessageText, []byte("pasted"))
+	checkScreenFrame(t, control, screen2, websocket.MessageText, []byte("copy"))
+	checkScreenFrame(t, screen2, control, websocket.MessageText, []byte("copied\n𐐀"))
+	checkScreenBytes(t, screen, view, []byte("view still isolated"))
 
 	users, err := f.store.WebUsers(f.ctx)
 	if err != nil || len(users) != 2 || users[1].ID != userID {
@@ -260,6 +270,30 @@ func TestWebUIBrowserScreenPairingAndLiveRevocation(t *testing.T) {
 	}
 }
 
+func TestWebUIBrowserClipboardRequiresControl(t *testing.T) {
+	f := newWebUIWorkerFixture(t, false, true)
+	for _, tc := range []struct{ mode, request, reply string }{
+		{"view", "paste\nexample", ""},
+		{"view", "", "copied\nexample"},
+		{"control", "copied\nexample", ""},
+		{"control", "", "paste\nexample"},
+	} {
+		view := f.browserViewer(f.adminToken, passkeyTestOrigin, f.session.ID, tc.mode, 101)
+		id := f.browserOpen(f.session.ID, tc.mode, registry.DefaultBrowserLimit)
+		screen := f.browserWorker(f.workerToken, id, 101)
+		checkScreenBytes(t, screen, view, []byte("screen"))
+		sender, data := view, tc.request
+		if tc.reply != "" {
+			sender, data = screen, tc.reply
+		}
+		if err := sender.Write(f.ctx, websocket.MessageText, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		checkScreenClosed(t, screen, view)
+		f.expectClose(id)
+	}
+}
+
 func TestWebUIBrowserScreenPeerReplacementAndCancellation(t *testing.T) {
 	f := newWebUIWorkerFixture(t, false, true)
 	// Even an unpaired request must release its manual control lease
@@ -273,7 +307,7 @@ func TestWebUIBrowserScreenPeerReplacementAndCancellation(t *testing.T) {
 		t.Fatal("unpaired viewer kept its worker lease")
 	}
 	f.browserWorker(f.workerToken, pending, 404)
-	for _, scenario := range []string{"replacement", "binary only", "worker closed"} {
+	for _, scenario := range []string{"replacement", "unknown text frame", "worker closed"} {
 		view := f.browserViewer(f.adminToken, passkeyTestOrigin, f.session.ID, "control", 101)
 		id := f.browserOpen(f.session.ID, "control", registry.DefaultBrowserLimit)
 		screen := f.browserWorker(f.workerToken, id, 101)
@@ -282,7 +316,7 @@ func TestWebUIBrowserScreenPeerReplacementAndCancellation(t *testing.T) {
 		case "replacement":
 			f.connectWorker(false, true)
 			checkScreenClosed(t, screen, view)
-		case "binary only":
+		case "unknown text frame":
 			if err := view.Write(f.ctx, websocket.MessageText, []byte("invalid")); err != nil {
 				t.Fatal(err)
 			}

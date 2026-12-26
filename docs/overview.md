@@ -517,7 +517,7 @@ go test -race ./... -timeout=1800s
 TWARM_BROWSER_TEST=1 go test -count=1 -run '^TestWebUsersBrowser$' ./internal/admin
 make lint
 make build
-make release VERSION=0.9.0
+make release VERSION=0.9.1
 ```
 
 Multi-user support starts at `v0.8.0`. Interactive Browser starts at

@@ -231,6 +231,7 @@ func TestBrowserParallelRoomsAndExclusiveControl(t *testing.T) {
 		}
 		c, stop := context.WithCancel(ctx)
 		d := &desktop{cancel: stop, done: c.Done(), screen: path, listener: l, agentSocket: path + "-agent"}
+		d.clipboard.path = path + "-display"
 		d.wg.Go(func() {
 			for {
 				conn, e := l.Accept()
@@ -250,8 +251,11 @@ func TestBrowserParallelRoomsAndExclusiveControl(t *testing.T) {
 	if m.Endpoint("main", "aa") == m.Endpoint("main", "bb") {
 		t.Fatal("shared endpoint")
 	}
-	view := func(context.Context, net.Conn) error { return nil }
-	err = m.View(t.Context(), a, true, func(ctx context.Context, _ net.Conn) error {
+	view := func(context.Context, Screen) error { return nil }
+	err = m.View(t.Context(), a, true, func(ctx context.Context, controller Screen) error {
+		if !m.Command(a, action("status")).Clipboard || !controller.control || controller.transfer == nil {
+			t.Fatal("controller missing clipboard")
+		}
 		if !m.Command(a, action("status")).Human || m.Command(b, action("status")).Human {
 			t.Fatal("human lease escaped the session")
 		}
@@ -261,7 +265,12 @@ func TestBrowserParallelRoomsAndExclusiveControl(t *testing.T) {
 		if e := m.View(ctx, b, true, view); e != nil {
 			t.Fatal(e)
 		}
-		if e := m.View(ctx, a, false, view); e != nil {
+		if e := m.View(ctx, a, false, func(_ context.Context, viewer Screen) error {
+			if viewer.control || viewer.transfer != nil {
+				t.Fatal("viewer can send clipboard requests")
+			}
+			return nil
+		}); e != nil {
 			t.Fatal(e)
 		}
 		return nil
@@ -304,7 +313,7 @@ func TestBrowserLinuxRealDisplayAndTools(t *testing.T) {
 	if s := run("browser_snapshot", "{}", false); !strings.Contains(s, "Session A only") {
 		t.Fatalf("missing page %.240s", s)
 	}
-	e := m.View(t.Context(), a, true, func(_ context.Context, c net.Conn) error {
+	e := m.View(t.Context(), a, true, func(_ context.Context, c Screen) error {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		b := make([]byte, 12)
 		if _, e := io.ReadFull(c, b); e != nil || string(b) != "RFB 003.008\n" {

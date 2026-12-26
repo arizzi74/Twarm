@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +26,7 @@ import (
 // listens on TCP. Only the worker user can access the temporary directory.
 type desktop struct {
 	dir, screen, agentSocket string
+	clipboard                xClipboard
 	done                     <-chan struct{}
 	cancel                   context.CancelFunc
 	wg                       sync.WaitGroup
@@ -37,7 +39,7 @@ type desktop struct {
 	allowed                  map[string]bool
 }
 
-func xAuthority(path string) error {
+func xAuthority(path string) (string, error) {
 	// FamilyWild and empty display: the X server selects a free display using
 	// -displayfd. The MIT cookie is generated per display, never in argv.
 	buf := []byte{0xff, 0xff}
@@ -47,7 +49,7 @@ func xAuthority(path string) error {
 		buf = binary.BigEndian.AppendUint16(buf, uint16(len(b)))
 		buf = append(buf, b...)
 	}
-	return os.WriteFile(path, buf, 0600)
+	return hex.EncodeToString(cookie[:]), os.WriteFile(path, buf, 0600)
 }
 
 func launchDesktop(parent context.Context, t browserdeps.Tools, r *room) (*desktop, error) {
@@ -66,7 +68,8 @@ func launchDesktop(parent context.Context, t browserdeps.Tools, r *room) (*deskt
 	setup, finish := context.WithTimeout(ctx, 90*time.Second)
 	defer finish()
 	auth := filepath.Join(dir, "Xauthority")
-	if err := xAuthority(auth); err != nil {
+	d.clipboard.cookie, err = xAuthority(auth)
+	if err != nil {
 		return nil, errors.New("Cannot prepare browser display authentication.")
 	}
 	// Deliberately omit worker, account and provider secrets. MCP's cwd is the
@@ -94,6 +97,7 @@ func launchDesktop(parent context.Context, t browserdeps.Tools, r *room) (*deskt
 			return nil, errors.New("TigerVNC could not allocate a private display. Check XKB and Unix socket support.")
 		}
 		env = append(env, "DISPLAY=:"+display)
+		d.clipboard.path = "/tmp/.X11-unix/X" + strconv.Itoa(n)
 	}
 	if st, err := os.Lstat(d.screen); err != nil || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("TigerVNC did not create a private screen socket.")

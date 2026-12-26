@@ -146,23 +146,39 @@
             <button type="button" id="browser-action" class="primary" hidden></button>
           </div>
         </div>
+        <p id="browser-feedback" role="status" hidden></p>
       </div>
       <p id="browser-alert" role="alert" hidden></p>
       <footer class="browser-foot">
         <span id="browser-state" role="status"></span>
-        <div class="browser-actions">
-          <button type="button" id="browser-zoom" class="quiet" hidden>1:1</button>
-          <button type="button" id="browser-pan" aria-pressed="false" hidden>Pan</button>
-          <button type="button" id="browser-keys" class="quiet" aria-label="Remote keyboard" title="Remote keyboard" aria-pressed="false" hidden>
+        <div id="browser-shortcuts" class="browser-actions" role="group" aria-label="Remote keyboard and clipboard" hidden>
+          <button type="button" id="browser-keys" class="quiet" aria-label="Remote keyboard" title="Remote keyboard" aria-pressed="false">
             <svg width="20" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
               <rect x="1" y="3" width="22" height="14" rx="2"/><path d="M4 7h2m2 0h2m2 0h2m2 0h4M4 10h3m2 0h2m2 0h2m2 0h3M7 13h10"/>
             </svg>
           </button>
+          <button type="button" class="quiet" id="browser-ctrl" aria-pressed="false" title="Apply Ctrl to the next key">Ctrl</button>
+          <button type="button" class="quiet" id="browser-tab" title="Send Tab to the browser">Tab</button>
+          <button type="button" class="quiet" id="browser-copy" title="Copy selected text to this device">Copy</button>
+          <button type="button" class="quiet" id="browser-paste" title="Paste text from this device into the focused field">Paste</button>
+        </div>
+        <div class="browser-actions">
+          <button type="button" id="browser-zoom" class="quiet" hidden>1:1</button>
+          <button type="button" id="browser-pan" aria-pressed="false" hidden>Pan</button>
           <button type="button" id="browser-control" class="primary" hidden>Take control</button>
           <button type="button" id="browser-stop" class="quiet" hidden>Stop</button>
         </div>
         <textarea id="browser-type" class="sr-only" aria-label="Type into remote browser" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
       </footer>
+      <dialog id="browser-paste-dialog" aria-labelledby="browser-paste-heading">
+        <h3 id="browser-paste-heading">Paste into remote browser</h3>
+        <label for="browser-paste-text">Use your device’s Paste action in the field below. The text will be sent to the focused field on the worker.</label>
+        <input id="browser-paste-text" type="password" placeholder="Paste here" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <div class="browser-actions">
+          <button type="button" class="quiet" id="browser-paste-cancel">Cancel</button>
+          <button type="button" class="primary" id="browser-paste-send" disabled>Paste</button>
+        </div>
+      </dialog>
     </section>
   </main>
   <dialog id="file-dialog" aria-labelledby="file-title" aria-describedby="file-message">

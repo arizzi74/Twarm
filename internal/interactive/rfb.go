@@ -21,16 +21,24 @@ const (
 
 var errInvalidRFB = errors.New("invalid or unsupported browser screen message")
 
-// RelayScreen owns both connections. The gateway authorizes a particular
+// A Screen is paired with exactly one viewer lease. Only its controller gets
+// a clipboard handler bound to this display's private X11 credentials.
+type Screen struct {
+	net.Conn
+	control  bool
+	transfer func(context.Context, net.Conn, []byte) ([]byte, error)
+}
+
+// Relay owns both connections. The gateway authorizes a particular
 // viewer, but the worker enforces read-only access on the actual RFB stream.
 // Server data flows in bounded chunks without buffering an entire screen.
-func RelayScreen(ctx context.Context, ws *websocket.Conn, socket net.Conn, control bool) error {
+func (s Screen) Relay(ctx context.Context, ws *websocket.Conn) error {
 	ctx, cancel := context.WithCancel(ctx)
 	ws.SetReadLimit(rfbFrameLimit)
 	ended := make(chan error, 2)
 	var group sync.WaitGroup
-	group.Go(func() { ended <- readRFBClient(ctx, ws, socket, control) })
-	group.Go(func() { ended <- writeRFBScreen(ctx, ws, socket) })
+	group.Go(func() { ended <- s.readClient(ctx, ws) })
+	group.Go(func() { ended <- writeRFBScreen(ctx, ws, s.Conn) })
 	var err error
 	select {
 	case err = <-ended:
@@ -38,7 +46,7 @@ func RelayScreen(ctx context.Context, ws *websocket.Conn, socket net.Conn, contr
 		err = ctx.Err()
 	}
 	cancel()
-	_ = socket.Close()
+	_ = s.Close()
 	_ = ws.CloseNow()
 	group.Wait()
 	return err
@@ -101,8 +109,9 @@ func writeRFBPacket(socket net.Conn, p []byte) error {
 	return err
 }
 
-func readRFBClient(ctx context.Context, ws *websocket.Conn, socket net.Conn, control bool) error {
+func (s Screen) readClient(ctx context.Context, ws *websocket.Conn) error {
 	in := rfbInput{ws: ws}
+	socket := s.Conn
 	var buf [4 + 4*rfbMaxEncodings]byte
 	// The private Unix socket offers RFB 3.8 None. Requiring shared=1
 	// prevents a reconnect or a second viewer from evicting other clients.
@@ -124,11 +133,38 @@ func readRFBClient(ctx context.Context, ws *websocket.Conn, socket net.Conn, con
 	for {
 		// A static display might need no updates for minutes. Once the first
 		// byte arrives, limit the entire remaining packet to one deadline.
-		if err := in.read(ctx, buf[:1]); err != nil {
-			return err
+		if len(in.pending) == 0 {
+			kind, data, err := ws.Read(ctx)
+			if err != nil {
+				return err
+			}
+			if len(data) == 0 {
+				return errInvalidRFB
+			}
+			// Only between complete packets, after the handshake. A paste
+			// and its shortcut must never interleave with other user input.
+			if kind == websocket.MessageText {
+				if !s.control || s.transfer == nil {
+					return errInvalidRFB
+				}
+				reply, err := s.transfer(ctx, socket, data)
+				clear(data)
+				if err != nil {
+					return err
+				}
+				writeCtx, done := context.WithTimeout(ctx, rfbTimeout)
+				err = ws.Write(writeCtx, websocket.MessageText, reply)
+				done()
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			in.pending = data
 		}
+		buf[0], in.pending = in.pending[0], in.pending[1:]
 		packetCtx, cancel := context.WithTimeout(ctx, rfbTimeout)
-		p, err := in.packet(packetCtx, buf[:], control)
+		p, err := in.packet(packetCtx, buf[:], s.control)
 		cancel()
 		if err != nil {
 			return err

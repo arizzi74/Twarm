@@ -319,7 +319,7 @@
 #show-browser[data-active]{color:var(--success)}
 #show-browser[data-active]::after{content:"";position:absolute;background:currentColor;border:2px solid var(--bg);border-radius:50%;width:7px;height:7px;top:-4px;right:-4px}
 #show-browser[data-active=waiting]{color:var(--accent)}
-#browser-dock{min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:var(--panel);border-left:1px solid var(--border)}
+#browser-dock{container:browser / inline-size;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:var(--panel);border-left:1px solid var(--border)}
 #browser-divider{position:absolute;width:12px;left:-6px;top:0;bottom:0;cursor:col-resize;touch-action:none;z-index:2}
 #browser-divider:is(:hover,:focus-visible,.moving)::after{content:"";position:absolute;inset:0 5px;background:var(--accent)}
 .browser-head,.browser-foot{display:flex;align-items:center;gap:9px;flex:none;padding:14px 16px}
@@ -329,7 +329,7 @@
 #browser-target{margin:6px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .browser-head button{display:inline-grid;place-items:center;flex:none;width:40px;padding:0}
 #browser-hide{font-size:1.55rem}
-.browser-body{display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);flex:1;min-height:0;background:var(--bg)}
+.browser-body{position:relative;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);flex:1;min-height:0;background:var(--bg)}
 #browser-info,#browser-display{grid-area:1/1}
 #browser-display{min-height:0;min-width:0;overflow:hidden}
 #browser-display,#browser-display *{touch-action:none}
@@ -354,6 +354,19 @@
 .browser-foot .browser-actions{margin-left:auto}
 .browser-actions button{font-size:.85rem;padding:8px 11px}
 .browser-actions button[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+#browser-shortcuts{flex-wrap:nowrap}
+#browser-ctrl[aria-pressed=true]{background:var(--accent);color:var(--bg);font-weight:bold}
+#browser-feedback{position:absolute;bottom:10px;justify-self:center;max-width:calc(100% - 24px);z-index:1;margin:0;padding:9px 14px;line-height:1.45;font-size:.88rem;color:var(--text);background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 2px 10px #0003;pointer-events:none}
+#browser-paste-dialog{width:min(390px,calc(100% - 24px));max-height:calc(var(--viewport-height,100dvh) - 24px);padding:18px;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:12px}
+#browser-paste-dialog::backdrop{background:#0009}
+#browser-paste-heading{margin:0 0 12px;font-size:1rem}
+#browser-paste-dialog label{display:block;color:var(--muted);font-size:.92rem;line-height:1.5}
+#browser-paste-text{width:100%;margin:14px 0;font-size:16px}
+#browser-paste-dialog .browser-actions{justify-content:flex-end}
+@container browser (max-width:810px){
+  #browser-shortcuts{order:-1;flex:1 0 100%;min-width:0}
+  #browser-shortcuts button{flex:1;padding-inline:4px;min-width:0}
+}
 #browser-keys{display:inline-grid;place-items:center;min-width:40px;padding-inline:8px}
 #browser-type{font-size:16px;left:0;bottom:0;opacity:0;pointer-events:none}
 #shell.browser-wide #browser-size svg{transform:rotate(45deg)}
