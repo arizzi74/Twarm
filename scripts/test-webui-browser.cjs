@@ -1,0 +1,323 @@
+#!/usr/bin/env node
+// Exercise the real chat and bundled noVNC client under the production CSP.
+// The fixture simulates a worker, an RFB 3.8 screen and an expiring admin grant.
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/admin/static');
+const origin = 'https://webui.test';
+const sessions = ['codex', 'claude', 'legacy'].map((session_id, index) => ({
+  session_id, worker_id: session_id, runtime_id: session_id, codex_thread_id: 'thread-' + session_id,
+  worker_name: ['iaiabox', 'raspberrypi', 'old-worker'][index], runtime_name: index === 1 ? 'Primary Claude Code' : 'Primary Codex',
+  name: ['Browser demo', 'Automation', 'Old worker'][index], cwd: '/projects/' + session_id, state: 'idle',
+}));
+const workers = sessions.map(s => ({ID: s.worker_id, Name: s.worker_name, AgentKind: s.worker_id, Connectivity:'online', supports_interactive_browser: s.session_id !== 'legacy'}));
+const runtimes = sessions.map(s => ({runtime_id:s.runtime_id, worker_id:s.worker_id, agent_kind:s.worker_id, name:s.runtime_name, state:'running'}));
+
+async function setup(page, user) {
+  const effects = { actions:[], calls:0, library:0, renewed:false, states:{codex:'default',claude:'default'} };
+  await page.context().addCookies([{name: '__Host-telegramgw-csrf', value: 'test-csrf', url: origin, secure: true}]);
+  await page.route('**/*', route => {
+    const req = route.request(), url = new URL(req.url()), pathname = url.pathname;
+    // WebKit exposes local object URLs to Playwright routing too.
+    if (url.protocol==='blob:') return route.continue();
+    if (url.origin !== origin) return route.abort();
+    if (pathname.endsWith('/admin/session')) return route.fulfill({ json:{
+      authenticated:true, user, owner_id:'test-account', session_id: effects.renewed ? 'new' : 'old',
+      expires_at:new Date(Date.now()+3600000).toISOString(), server_time:new Date().toISOString(),
+    } });
+    if (pathname.endsWith('/login/begin')) return route.fulfill({json:{ceremony_id:'test',publicKey:{challenge:'AQID',rpId:'webui.test'}}});
+    if (pathname.endsWith('/login/finish')) { effects.renewed = true; return route.fulfill({json:{ok:true}}); }
+    if (pathname.endsWith('/webui/sessions')) return route.fulfill({json:{sessions,workers,runtimes}});
+    if (pathname.endsWith('/webui/browser')) {
+      assert.equal(req.method(),'POST');
+      assert.equal(req.headers()['x-csrf-token'],'test-csrf');
+      const {session_id:id, action} = req.postDataJSON();
+      effects.calls++;
+      if (action !== 'status') effects.actions.push([id,action]);
+      const allowed = {can_control: !!(user.is_admin || user.can_control_browser), can_install: !!user.is_admin};
+      if (action === 'start') {
+        if (effects.hold) { effects.hold(route); return; }
+        if (id === 'codex' && !effects.renewed) return route.fulfill({json:{state:'default', missing:['Xvnc', 'Chromium'],...allowed}});
+        effects.states[id]='running';
+      }
+      if (action === 'install') {
+        if (!effects.renewed) return route.fulfill({status:403,json:{code:'reauthentication_required',message:'Sign in again to continue.'}});
+        effects.states[id]='installing';
+      }
+      if (action === 'stop') effects.states[id]='default';
+      return route.fulfill({json:{state:effects.states[id],position:effects.states[id]==='waiting'?2:0,...allowed}});
+    }
+    if (pathname.startsWith('/tgw/api/')) return route.fulfill({json:{}});
+    const file=pathname.includes('/static/')?path.basename(pathname):'webui.html';
+    if (file==='webui-novnc.js') effects.library++;
+    const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+    return route.fulfill({path:path.join(assets,file),headers:{'Content-Security-Policy':csp}});
+  });
+  await page.addInitScript(sessions => {
+    Object.defineProperty(navigator,'credentials',{configurable:true,value:{get:async()=>{
+      if (window.cancelLogin) throw new DOMException('Cancel','NotAllowedError');
+      return {
+      id:'test',rawId:new Uint8Array([1]),type:'public-key',response:{clientDataJSON:new Uint8Array([2]),authenticatorData:new Uint8Array([3]),signature:new Uint8Array([4])},
+    };}}});
+    window.trace = { calls:[], sockets:[], errors:[] };
+    document.addEventListener('securitypolicyviolation',e=>trace.errors.push(e.violatedDirective));
+    // The full-size initial screen uses a Tight JPEG tile. A blocked image, a
+    // broken pixel decoder or weaker URI policy must fail this test.
+    function fixtureFrame() {
+      const canvas=document.createElement('canvas');
+      canvas.width=1280; canvas.height=800;
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='#192532'; ctx.fillRect(0,0,1280,800);
+      ctx.fillStyle='#ddedf7'; ctx.fillRect(0,0,1280,60);
+      ctx.fillStyle='#202f40'; ctx.font='25px monospace'; ctx.fillText('←  →  ↻      https://example.test/',30,38);
+      ctx.fillStyle='#80d4db'; ctx.font='bold 54px monospace'; ctx.fillText('Browser on the worker',128,385);
+      const data=Uint8Array.from(atob(canvas.toDataURL('image/jpeg',.9).split(',')[1]),c=>c.charCodeAt(0));
+      const len=data.length;
+      const size=[(len&127)|128, ((len>>7)&127)|128, len>>14];
+      if (!size[2]) {size.pop();size[1]&=127;}
+      return [0,0,0,1, 0,0,0,0, 5,0,3,32, 0,0,0,7, 144, ...size, ...data];
+    }
+    window.WebSocket=class {
+      static OPEN=1;
+      static CLOSED=3;
+      static CONNECTING=0;
+      static CLOSING=2;
+      onerror=null; onopen=null; onclose=null; onmessage=null; binaryType='blob'; protocol=''; readyState=0;
+      constructor(input) {
+        const url=new URL(input);
+        this.session=url.searchParams.get('session_id');
+        if (url.pathname.endsWith('/webui/connect') && url.searchParams.has('browser')) {
+          this.channel={id:this.session,mode:url.searchParams.get('browser'),messages:[],closed:false,step:0};
+          trace.sockets.push(this.channel);
+          window.rfbSocket=this;
+        }
+        setTimeout(()=>{
+          if (this.readyState===3) return;
+          this.readyState=1; this.onopen?.({});
+          if (this.channel) {
+            if (window.denyControl && this.channel.mode==='control') { this.close();return; }
+            this.rfb([...new TextEncoder().encode('RFB 003.008\n')]);
+          } else this.emit(this.session?{type:'ready'}:{type:'activity_snapshot',version:3,sequence:0,revision:1,sessions,telegram_bots:[],telegram_bots_revision:'1'});
+        },1);
+      }
+      close() { this.readyState=3; if(this.channel) this.channel.closed=true; this.onclose?.({code:1000}); }
+      emit(value) { this.onmessage?.({data:JSON.stringify(value)}); }
+      rfb(bytes) { setTimeout(()=>{if(this.readyState===1)this.onmessage?.({data:Uint8Array.from(bytes).buffer});},0); }
+      send(raw) {
+        if (this.channel) {
+          const c=this.channel, data=Array.from(new Uint8Array(raw));
+          if (c.step++===0) this.rfb([1,1]);
+          else if (c.step===2) this.rfb([0,0,0,0]);
+          else if (c.step===3) {
+            if (data[0]!==1) trace.errors.push('Expected shared session');
+            this.rfb([5,0,3,32,32,24,0,1,0,255,0,255,0,255,16,8,0,0,0,0,0,0,0,1,88]);
+          } else {
+            c.messages.push(data);
+            if (data[0]===3 && !c.drawn) { c.drawn=true; this.rfb(fixtureFrame()); }
+            if (![0,2,3,4,5].includes(data[0])) trace.errors.push('Unexpected input type '+data[0]);
+          }
+          return;
+        }
+        const {id,method,params}=JSON.parse(raw);
+        if (!method) return;
+        trace.calls.push(method);
+        let result={};
+        if (method==='thread/resume') result={thread:{id:params.threadId}};
+        if (method==='thread/items/list'||method==='thread/turns/list'||method==='model/list') result={data:[]};
+        if (method==='gateway/questions') result={questions:[]};
+        setTimeout(()=>this.emit({id,result}),1);
+      }
+    };
+  }, sessions);
+  await page.goto(origin+'/tgw/webui/');
+  return effects;
+}
+
+async function check(browser, mobile) {
+  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1400,height:840},hasTouch:mobile,colorScheme:'dark'});
+  if (!mobile) await page.clock.install();
+  page.setDefaultTimeout(7500);
+  const errors=[];
+  page.on('pageerror',err=>errors.push(err.message));
+  const select=async id=>{
+    if (mobile) await page.click('#show-sessions');
+    await page.locator('[data-session-id="'+id+'"]').first().click();
+    await page.waitForSelector('#connection[data-state=connected]');
+  };
+  const submit=async command=>{ await page.fill('#prompt',command); await page.click('#send'); };
+  // WebKit's Playwright screenshot helper injects inline styles. Collect the
+  // optional previews in Chromium so neither engine has to bypass the CSP.
+  const shot=async label=>{
+    if(process.env.WEBUI_SCREENSHOTS && browser.browserType().name()==='chromium') {
+      await page.screenshot({path:path.join(process.env.WEBUI_SCREENSHOTS,'browser-'+label+'.png')});
+    }
+  };
+  const frame=async()=>page.waitForFunction(()=>{
+    const canvas=document.querySelector('#browser-display:not([hidden]) canvas');
+    return canvas && canvas.width===1280 && Math.abs(canvas.getContext('2d').getImageData(15,18,1,1).data[0]-221)<=3;
+  });
+  try {
+    const effects=await setup(page,mobile?{can_control_browser:true}:{is_admin:true});
+    await select('legacy');
+    assert.equal(await page.isVisible('#show-browser'),false); assert.equal(effects.calls,0);
+    await select(mobile?'claude':'codex');
+    assert.equal(await page.isVisible('#show-browser'),true);
+    assert.deepEqual(effects.actions,[]); assert.equal(effects.library,0);
+    await page.click('#show-browser');
+    await page.getByText('Start interactive browser').waitFor();
+    assert.deepEqual(effects.actions,[]); assert.equal(effects.library,0);
+    await shot(mobile?'mobile-setup':'setup');
+    if (!mobile) {
+      await page.click('#browser-action');
+      await page.getByText('Install and start',{exact:true}).waitFor();
+      assert.match(await page.textContent('#browser-message'),/Xvnc, Chromium/);
+      assert.deepEqual(effects.actions,[['codex','start']]);
+      await shot('install');
+      await page.click('#browser-action');
+      await page.getByText('Verify and install').waitFor();
+      await page.evaluate(()=>window.cancelLogin=true);
+      await page.click('#browser-action');
+      await page.getByText(/Verification cancelled/).waitFor();
+      assert.equal(effects.renewed,false);
+      assert.deepEqual(effects.actions,[['codex','start'],['codex','install']]);
+      await page.evaluate(()=>window.cancelLogin=false);
+      await page.click('#browser-action');
+      await page.getByText('Installing on worker…').waitFor();
+      assert.equal(effects.renewed,true);
+      assert.equal(effects.library,0);
+      assert.deepEqual(effects.actions,[['codex','start'],['codex','install'],['codex','install']]);
+      effects.states.codex='waiting'; await page.getByText('Queue position 2').waitFor();
+      effects.states.codex='running';
+    } else {
+      await page.click('#browser-hide');
+      await submit('/browser interactive');
+    }
+    await frame();
+    assert.equal(effects.library,1);
+    await shot(mobile?'mobile-view':'view');
+    assert.equal(await page.evaluate(()=>trace.sockets.at(-1).mode),'view');
+    assert.deepEqual(await page.evaluate(()=>trace.sockets.at(-1).messages.find(m=>m[0]===0)),
+      [0,0,0,0,32,24,0,1,0,255,0,255,0,255,0,8,16,0,0,0]);
+    const encodings=await page.evaluate(()=>{
+      const data=Uint8Array.from(trace.sockets.at(-1).messages.find(m=>m[0]===2));
+      const view=new DataView(data.buffer);
+      return Array.from({length:view.getUint16(2)},(_,i)=>view.getInt32(4+4*i));
+    });
+    assert.ok(encodings.includes(7) && encodings.every(n=>[0,1,2,5,6,7,16,-223,-224,-239].includes(n) ||
+      (n>=-32 && n<=-23) || (n>=-256 && n<=-247)));
+    await page.locator('#browser-display canvas').click();
+    assert.ok(await page.evaluate(()=>!trace.sockets.at(-1).messages.some(m=>[4,5].includes(m[0]))));
+    if (!mobile) {
+      await page.focus('#browser-divider');
+      const width=await page.locator('#browser-dock').evaluate(el=>el.clientWidth);
+      await page.keyboard.press('ArrowLeft');
+      assert.ok(await page.locator('#browser-dock').evaluate(el=>el.clientWidth)>width);
+      await page.click('#browser-size');
+      assert.equal(await page.locator('#workspace').evaluate(el=>el.inert),true);
+      await page.click('#browser-size');
+      await page.evaluate(()=>window.denyControl=true);
+      await page.click('#browser-control');
+      await page.getByText(/Control unavailable/).waitFor();
+      await frame();
+      await page.evaluate(()=>window.denyControl=false);
+    }
+    await page.click('#browser-control');
+    await page.getByText('You have control').waitFor();
+    await frame();
+    await shot(mobile?'mobile-control':'control');
+    if (mobile) await page.tap('#browser-display canvas');
+    else await page.locator('#browser-display canvas').click();
+    await page.waitForFunction(()=>trace.sockets.at(-1).messages.some(m=>m[0]===5 && (m[1]&1)));
+    if (mobile) {
+      await page.tap('#browser-keys');
+      await page.keyboard.insertText('xy');
+      await page.keyboard.press('Enter');
+    } else await page.keyboard.press('x');
+    assert.ok(await page.evaluate(()=>trace.sockets.at(-1).messages.some(m=>m[0]===4)));
+    if (!mobile) {
+      // Backgrounding relinquishes control, and resuming can only watch.
+      await page.evaluate(()=>{
+        Object.defineProperty(document,'hidden',{value:true,configurable:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      assert.ok(await page.evaluate(()=>trace.sockets.every(s=>s.closed)));
+      await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+      await frame();
+      assert.equal(await page.evaluate(()=>trace.sockets.at(-1).mode),'view');
+      await page.click('#browser-control');
+      await page.getByText('You have control').waitFor();
+    }
+    await page.click('#browser-control');
+    await page.getByText('Agent control').waitFor();
+    await frame();
+    await page.click('#browser-zoom');
+    await page.getByText('Fit',{exact:true}).waitFor();
+    await page.click('#browser-stop');
+    await page.getByText('Stop this browser?').waitFor();
+    if (!mobile) {
+      await page.clock.fastForward(5000);
+      assert.ok(await page.getByText('Stop this browser?').isVisible(), 'status poll dismissed the confirmation');
+    }
+    await page.click('#browser-back');
+    await frame();
+    assert.ok(!effects.actions.some(([,action])=>action==='stop'));
+    await page.click('#browser-hide');
+    assert.ok(await page.evaluate(()=>trace.sockets.every(s=>s.closed)));
+    await submit('/browser default');
+    await page.waitForSelector('#browser-dock',{state:'hidden'});
+    assert.equal(effects.actions.at(-1)[1],'stop');
+    if (!mobile) {
+      const held=new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(new Error('Browser start request was never sent')),7500);
+        effects.hold=route=>{clearTimeout(timer);resolve(route);};
+      });
+      await submit('/browser interactive');
+      const route=await held;
+      await select('claude');
+      const count=await page.evaluate(()=>trace.sockets.length);
+      await route.fulfill({json:{state:'running'}}).catch(()=>{});
+      assert.equal(await page.isVisible('#browser-dock'),false);
+      assert.equal(await page.evaluate(()=>trace.sockets.length),count);
+    }
+    assert.deepEqual(await page.evaluate(()=>trace.calls.filter(m=>m==='turn/start'||m==='turn/steer')),[]);
+    assert.deepEqual(await page.evaluate(()=>trace.errors),[]);
+    assert.deepEqual(errors,[]);
+  } catch (e) {
+    console.error('Browser fixture:',errors,await page.evaluate(()=>({trace:window.trace, text:document.querySelector('#browser-dock')?.innerText})).then(x=>JSON.stringify(x).slice(-2000)));
+    throw e;
+  } finally { await page.close(); }
+}
+
+async function checkPermissions(browser) {
+  for (const user of [{}, {can_view_browser:true}]) {
+    const page=await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const effects=await setup(page,user);
+    effects.states.codex='running';
+    await page.locator('[data-session-id=codex]').first().click();
+    await page.waitForSelector('#connection[data-state=connected]');
+    assert.equal(await page.isVisible('#show-browser'),!!user.can_view_browser);
+    await page.fill('#prompt','/browser interactive');
+    await page.click('#send');
+    await page.waitForSelector('#command-content');
+    assert.deepEqual(effects.actions,[]);
+    if (user.can_view_browser) {
+      await page.click('#show-browser'); await page.getByText('Agent control').waitFor();
+      assert.equal(await page.isVisible('#browser-control'),false);
+      assert.equal(await page.isVisible('#browser-stop'),false);
+    } else assert.equal(effects.calls,0);
+    await page.close();
+  }
+}
+
+(async()=>{
+  const browser=await playwright[process.env.WEBUI_BROWSER || 'chromium'].launch({headless:true});
+  try {
+    await check(browser,false);
+    await check(browser,true);
+    await checkPermissions(browser);
+    console.log('Interactive browser passed · opt-in, installation, reauthentication, queue, real noVNC rendering, control, mobile, session isolation and permissions.');
+  } finally { await browser.close(); }
+})().catch(err=>{console.error(err);process.exitCode=1;});

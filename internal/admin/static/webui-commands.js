@@ -28,6 +28,7 @@
     command('init', 'Create project instructions in AGENTS.md', 'worker', '', { busy: false }),
     command('compact', 'Compact the conversation context', 'worker', '', { busy: false }),
     command('agents', 'Choose a session from the sidebar', 'local', '[name]', { aliases: ['agent'] }),
+    command('browser', 'View or control a browser on this worker', 'local', '[interactive|default]', { source: 'extension' }),
     command('copy', 'Copy the latest Codex response as Markdown', 'local'),
     command('export', 'Download the conversation as Markdown', 'local'),
     command('raw', 'Switch between rendered Markdown and plain text', 'local', '[on|off]'),

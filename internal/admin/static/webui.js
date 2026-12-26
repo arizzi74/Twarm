@@ -1093,6 +1093,7 @@
     updateSessionIndicators();
     renderTelegramBots();
     commandUI?.update();
+    browserUI.sync();
   }
   function renderPermissions() {
     if (isClaude()) { renderClaudeStatus(); return; }
@@ -1203,6 +1204,7 @@
     state.pending.clear();
   }
   function closeSocket() {
+    browserUI.detach();
     subagents.reset();
     fileUI.clear();
     answerHistoryRead?.controller.abort(); answerHistoryRead = null; answeredQuestions.clear();
@@ -2169,6 +2171,7 @@
       renderSessions();
       refreshTelegramBots();
       connectActivity();
+      browserUI.sync();
       commandUI?.update();
       if (!state.selected) { $('empty').hidden = false; connection('connected', 'Gateway connected · choose a session'); }
       if (authRestore && !state.selected) {
@@ -3804,7 +3807,9 @@
     }
     return found.reverse();
   }
+  const browserUI = window.TwarmBrowser.create({ state, api, title, auth: () => sessionAuth, expire, blurEditable });
   commandUI = window.CodexCommandUI.create({
+    browser: browserUI,
     isClaude, agentLabel, deletionUnavailable: sessionDeletionUnavailable, deletionDescription: sessionDeletionDescription,
     state, rpc, title, notice, queuedSteer, saveDraft, updateControls, showSessions, renderSessions, renderQuestions, selectSession, refreshSessions, openSessionCreation,
     currentModel, currentEffort, reasoningOptions, settingsCheckpoint, saveTheme,

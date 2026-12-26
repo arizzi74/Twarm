@@ -7,6 +7,7 @@ import "encoding/json"
 // end those individual queries, not necessarily the user's whole request.
 type turnLifecycle struct {
 	turnID        string
+	skillName     string
 	submitted     bool
 	state         string
 	runningSeen   bool

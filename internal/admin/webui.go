@@ -43,6 +43,9 @@ func (s *Server) webuiRoutes() {
 		{"webui-command-ui.js", "application/javascript; charset=utf-8"},
 		{"webui-drafts.js", "application/javascript; charset=utf-8"},
 		{"webui-live-voice.js", "application/javascript; charset=utf-8"},
+		{"webui-browser.js", "application/javascript; charset=utf-8"},
+		{"webui-novnc.js", "application/javascript; charset=utf-8"},
+		{"webui-novnc-LICENSE.txt", "text/plain; charset=utf-8"},
 		{"webui-subagents.js", "application/javascript; charset=utf-8"},
 	} {
 		s.mux.HandleFunc("/tgw/webui/static/"+asset.name, func(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +68,7 @@ func (s *Server) webuiRoutes() {
 	s.mux.HandleFunc("/tgw/api/v1/webui/activity", s.webuiActivity)
 	s.mux.HandleFunc("/tgw/api/v1/webui/telegram-bots", s.webuiTelegramBots)
 	s.mux.HandleFunc("/tgw/api/v1/webui/files", s.webuiFile)
+	s.mux.HandleFunc("/tgw/api/v1/webui/browser", s.webuiBrowser)
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/settings", s.liveVoiceSettings)
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/models", s.liveVoiceModels)
 	s.mux.HandleFunc("/tgw/api/v1/webui/live-voice/calls", s.liveVoiceCall)
@@ -173,6 +177,12 @@ func (s *Server) webuiConnect(w http.ResponseWriter, r *http.Request) {
 	accessChanges := s.store.WebAccessChanges()
 	credential, ok := s.requireUser(w, r, false)
 	if !ok {
+		return
+	}
+	// Existing reverse proxies allow upgrades on this exact path. Use a
+	// separate socket for the screen, with the same origin and login checks.
+	if r.URL.Query().Has("browser") {
+		s.webuiBrowserView(w, r, credential, accessChanges)
 		return
 	}
 	if s.webui == nil {

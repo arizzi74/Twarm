@@ -19,6 +19,7 @@ var (
 	ErrWebUILimit              = errors.New("too many open web sessions; disconnect another tab first")
 	ErrWebUIFilesUnsupported   = errors.New("update this worker to enable file downloads")
 	ErrWebUIUploadsUnsupported = errors.New("update this worker to enable Web UI file uploads")
+	ErrBrowserUnsupported      = errors.New("Interactive Browser requires a Linux worker with browser support")
 )
 
 // WebUIStream is a transient, connection-fenced app-server relay. Its messages
@@ -36,6 +37,8 @@ type WebUIStream struct {
 	queuedBytes int // protected by hub.mu
 	inputBytes  int // in-flight sends; protected by hub.mu
 	file        bool
+	browser     bool
+	screen      *browserChannel
 }
 
 func (h *Hub) OpenWebUI(ctx context.Context, session registry.AdminSession) (*WebUIStream, error) {
@@ -53,6 +56,16 @@ func (h *Hub) OpenWebUIFile(ctx context.Context, session registry.AdminSession, 
 }
 
 func (h *Hub) openWebUI(ctx context.Context, session registry.AdminSession, action string, data json.RawMessage) (*WebUIStream, error) {
+	var screen *browserChannel
+	if action == "browser_open" {
+		request, err := protocol.DecodeBrowserRequest(data)
+		if err != nil {
+			return nil, err
+		}
+		if request.Screen() {
+			screen = newBrowserChannel()
+		}
+	}
 	h.mu.Lock()
 	p := h.peers[session.WorkerID]
 	if p == nil || p.ctx.Err() != nil {
@@ -63,26 +76,36 @@ func (h *Hub) openWebUI(ctx context.Context, session registry.AdminSession, acti
 		h.mu.Unlock()
 		return nil, ErrWebUIFilesUnsupported
 	}
+	if action == "browser_open" && !p.supportsInteractiveBrowser {
+		h.mu.Unlock()
+		return nil, ErrBrowserUnsupported
+	}
 	if action == "open" && !p.supportsWebUI {
 		h.mu.Unlock()
 		return nil, ErrWebUIUnsupported
 	}
-	if len(h.webuis) >= 64 {
-		h.mu.Unlock()
-		return nil, ErrWebUILimit
+	// Keep capacity for conversation and file channels while browsers are live.
+	browser := action == "browser_open"
+	total, workerCount, workerLimit := 0, 0, 8
+	if browser {
+		workerLimit = 16
 	}
-	workerCount := 0
 	for _, stream := range h.webuis {
+		if stream.browser != browser {
+			continue
+		}
+		total++
 		if stream.peer == p {
 			workerCount++
 		}
 	}
-	if workerCount >= 8 {
+	if total >= 64 || workerCount >= workerLimit {
 		h.mu.Unlock()
 		return nil, ErrWebUILimit
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	s := &WebUIStream{hub: h, peer: p, id: uuid.NewString(), ctx: streamCtx, cancel: cancel, frames: make(chan protocol.WebUIFrame, 64), file: action == "file_open"}
+	s.browser, s.screen = action == "browser_open", screen
 	h.webuis[s.id] = s
 	h.mu.Unlock()
 	if err := h.store.CheckConnection(ctx, p.workerID, p.connectionID); err != nil {
@@ -148,7 +171,7 @@ func (s *WebUIStream) Check(ctx context.Context) error {
 }
 
 func (s *WebUIStream) Send(ctx context.Context, data json.RawMessage) error {
-	if len(data) == 0 || len(data) > protocol.MaxWebUIInputBytes || !json.Valid(data) {
+	if s.browser || len(data) == 0 || len(data) > protocol.MaxWebUIInputBytes || !json.Valid(data) {
 		return errors.New("invalid web request")
 	}
 	if err := s.Check(ctx); err != nil {
@@ -253,6 +276,11 @@ func (h *Hub) handleWebUI(p *peer, envelope protocol.Envelope) error {
 	if s.peer != p {
 		h.mu.Unlock()
 		return errors.New("web relay connection mismatch")
+	}
+	if s.browser && (len(f.Data) > 8192 || len(f.Error) > 512 || f.Action == "output") {
+		h.mu.Unlock()
+		s.stop(errors.New("invalid browser response"))
+		return nil
 	}
 	if s.file && (len(f.Data) > 128<<10 || len(f.Error) > 4096) {
 		h.mu.Unlock()

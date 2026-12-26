@@ -38,12 +38,16 @@ func (f WebUIFrame) Validate() error {
 		return errors.New("invalid web UI connection identity")
 	}
 	switch f.Action {
-	case "open", "file_open":
+	case "open", "file_open", "browser_open":
 		if _, err := uuid.Parse(f.RuntimeID); err != nil {
 			return errors.New("invalid web UI runtime identity")
 		}
 		if _, err := uuid.Parse(f.SessionID); err != nil || f.RuntimeGeneration == 0 {
 			return errors.New("invalid web UI session target")
+		}
+		if f.Action == "browser_open" {
+			_, err := DecodeBrowserRequest(f.Data)
+			return err
 		}
 		if f.Action == "file_open" {
 			if _, err := DecodeWebUIFileRequest(f.Data); err != nil {

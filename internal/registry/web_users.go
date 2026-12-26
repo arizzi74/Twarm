@@ -21,18 +21,24 @@ var (
 	ErrWebInvitationInvalid = errors.New("registry: invitation invalid or expired")
 )
 
-// WebPermissions are independent grants. Administrators always have all four.
+// Administrators inherit every grant. Browser control always includes viewing.
 type WebPermissions struct {
 	IsAdmin           bool `json:"is_admin"`
 	AllSessions       bool `json:"all_sessions"`
 	CanCreateSessions bool `json:"can_create_sessions"`
 	CanUseVoice       bool `json:"can_use_voice"`
 	CanBindTelegram   bool `json:"can_bind_telegram"`
+	CanViewBrowser    bool `json:"can_view_browser"`
+	CanControlBrowser bool `json:"can_control_browser"`
 }
 
 func (p *WebPermissions) normalize() {
 	if p.IsAdmin {
 		p.AllSessions, p.CanCreateSessions, p.CanUseVoice, p.CanBindTelegram = true, true, true, true
+		p.CanControlBrowser = true
+	}
+	if p.CanControlBrowser {
+		p.CanViewBrowser = true
 	}
 }
 
@@ -109,7 +115,7 @@ type WebInvitation struct {
 
 func (s *Store) WebUsers(ctx context.Context) ([]WebUser, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.user_id,u.name,u.is_admin,u.all_sessions,u.can_create_sessions,u.can_use_voice,u.can_bind_telegram,
- NOT u.enabled,u.revision,u.invite_expires_at,
+ u.can_view_browser,u.can_control_browser,NOT u.enabled,u.revision,u.invite_expires_at,
  EXISTS(SELECT 1 FROM admin_credentials c WHERE c.user_handle=u.user_handle AND c.kind='passkey' AND c.revoked_at IS NULL),
  `+webSessionIDsSQL+` FROM admin_users u ORDER BY u.user_id=1 DESC,u.name`)
 	if err != nil {
@@ -121,7 +127,7 @@ func (s *Store) WebUsers(ctx context.Context) ([]WebUser, error) {
 		var u WebUser
 		var ids []byte
 		if err := rows.Scan(&u.ID, &u.Name, &u.IsAdmin, &u.AllSessions, &u.CanCreateSessions, &u.CanUseVoice, &u.CanBindTelegram,
-			&u.Disabled, &u.Revision, &u.InviteExpiresAt, &u.Enrolled, &ids); err != nil {
+			&u.CanViewBrowser, &u.CanControlBrowser, &u.Disabled, &u.Revision, &u.InviteExpiresAt, &u.Enrolled, &ids); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(ids, &u.SessionIDs); err != nil {
@@ -197,8 +203,9 @@ func (s *Store) CreateWebUser(ctx context.Context, token string, input WebUserSe
 		return WebInvitation{}, err
 	}
 	var id int64
-	err = tx.QueryRow(ctx, `INSERT INTO admin_users(user_handle,name,is_admin,all_sessions,can_create_sessions,can_use_voice,can_bind_telegram)
- VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING user_id`, handle, input.Name, input.IsAdmin, input.AllSessions, input.CanCreateSessions, input.CanUseVoice, input.CanBindTelegram).Scan(&id)
+	err = tx.QueryRow(ctx, `INSERT INTO admin_users(user_handle,name,is_admin,all_sessions,can_create_sessions,can_use_voice,can_bind_telegram,can_view_browser,can_control_browser)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING user_id`, handle, input.Name, input.IsAdmin, input.AllSessions, input.CanCreateSessions,
+		input.CanUseVoice, input.CanBindTelegram, input.CanViewBrowser, input.CanControlBrowser).Scan(&id)
 	if err != nil {
 		return WebInvitation{}, err
 	}
@@ -240,7 +247,9 @@ func (s *Store) UpdateWebUser(ctx context.Context, token string, id int64, input
 	// A pending link cannot silently acquire new privileges. An administrator
 	// can issue a fresh invitation after reviewing the updated account.
 	_, err = tx.Exec(ctx, `UPDATE admin_users SET name=$2,is_admin=$3,all_sessions=$4,can_create_sessions=$5,can_use_voice=$6,can_bind_telegram=$7,
- enabled=$8,revision=revision+1,invite_hash=NULL,invite_expires_at=NULL WHERE user_id=$1`, id, input.Name, input.IsAdmin, input.AllSessions, input.CanCreateSessions, input.CanUseVoice, input.CanBindTelegram, !input.Disabled)
+ can_view_browser=$8,can_control_browser=$9,enabled=$10,revision=revision+1,invite_hash=NULL,invite_expires_at=NULL WHERE user_id=$1`,
+		id, input.Name, input.IsAdmin, input.AllSessions, input.CanCreateSessions, input.CanUseVoice, input.CanBindTelegram,
+		input.CanViewBrowser, input.CanControlBrowser, !input.Disabled)
 	if err != nil {
 		return err
 	}
@@ -271,12 +280,7 @@ func (s *Store) UpdateWebUser(ctx context.Context, token string, id int64, input
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.accessMu.Lock()
-	if s.accessChanged != nil {
-		close(s.accessChanged)
-		s.accessChanged = nil
-	}
-	s.accessMu.Unlock()
+	s.notifyWebAccessChanges()
 	s.notifySessionActivity()
 	return nil
 }
@@ -363,7 +367,7 @@ func (s *Store) CompleteWebInvitation(ctx context.Context, id uuid.UUID, binding
 	return tx.Commit(ctx)
 }
 
-// WebAccessChanges wakes active relay connections on account changes, without
+// WebAccessChanges wakes active relay connections on account changes or logout, without
 // a database lookup for each streaming token. Subscribe before validation.
 func (s *Store) WebAccessChanges() <-chan struct{} {
 	s.accessMu.Lock()
@@ -372,6 +376,16 @@ func (s *Store) WebAccessChanges() <-chan struct{} {
 		s.accessChanged = make(chan struct{})
 	}
 	return s.accessChanged
+}
+
+// Wake readers only after the new access state has committed.
+func (s *Store) notifyWebAccessChanges() {
+	s.accessMu.Lock()
+	defer s.accessMu.Unlock()
+	if s.accessChanged != nil {
+		close(s.accessChanged)
+		s.accessChanged = nil
+	}
 }
 
 // Recheck the browser in the same transaction as a privileged write. Changing

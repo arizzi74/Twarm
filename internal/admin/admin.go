@@ -572,6 +572,34 @@ func (s *Server) worker(w http.ResponseWriter, r *http.Request) {
 		s.purgeWorker(w, r, id)
 		return
 	}
+	if r.Method == http.MethodPut && len(parts) == 2 && parts[1] == "browser-limit" {
+		var input struct {
+			Limit int `json:"limit"`
+		}
+		if !decode(w, r, &input) {
+			return
+		}
+		cookie, _ := r.Cookie(adminCookie)
+		err = s.store.SetWorkerBrowserLimit(r.Context(), cookie.Value, id, input.Limit)
+		switch {
+		case errors.Is(err, registry.ErrBrowserLimitInvalid):
+			writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Choose a browser limit from 1 to 8."})
+		case errors.Is(err, registry.ErrWorkerNotFound):
+			http.NotFound(w, r)
+		case errors.Is(err, registry.ErrAdminReauthenticationRequired):
+			writeJSON(w, http.StatusForbidden, map[string]string{"code": "reauthentication_required", "message": "Sign in again to continue."})
+		case errors.Is(err, registry.ErrAdminSessionInvalid), errors.Is(err, registry.ErrAdminCredentialGone):
+			unauthorized(w)
+		case err != nil:
+			fail(w, err)
+		default:
+			if s.webui != nil {
+				s.webui.NotifyBrowserLimit(id, input.Limit)
+			}
+			writeJSON(w, http.StatusNoContent, nil)
+		}
+		return
+	}
 	if r.Method == "DELETE" && len(parts) == 1 {
 		if err = s.store.RevokeWorker(r.Context(), id); err != nil {
 			if errors.Is(err, registry.ErrWorkerNotFound) {

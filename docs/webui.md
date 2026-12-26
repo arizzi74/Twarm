@@ -347,6 +347,54 @@ Gateway maintenance commands use the passkey-protected API with exact Origin and
 
 The update panel follows each queued request through read-only status requests, including while a worker restarts. Observation pauses in hidden tabs and resumes when they become visible. Closing the panel, choosing another command, changing sessions, or explicitly disconnecting stops observation; queued updates continue. Lost command acknowledgments are never replayed automatically; use `/tgstatus` before retrying. Gateway commands can also be submitted before selecting a session.
 
+## Interactive Browser
+
+Codex and Claude Code manage their own browser tools by default. To share
+a browser with one coding session, select the globe next to **Commands** or
+enter `/browser` in the Web UI.
+
+1. Select **Start interactive browser**, or use `/browser interactive`.
+   If the Linux worker needs software, a recently authenticated administrator
+   can choose **Install and start**. See [worker setup](installation.md#optional-interactive-browser)
+   if the host requires local administrator access.
+2. Wait for **Agent control**. Send a new prompt describing the page and task.
+   The worker starts a fresh, visible Chromium profile. Existing headless tabs,
+   logins and work already in progress stay with the original browser.
+3. Use **Take control** to handle a sign-in or a manual check yourself. Once
+   **You have control** appears, the agent cannot use this browser until you
+   release it. Only one person can control it at a time. On phones, use the
+   keyboard button for typing and **1:1** and **Pan** for small targets.
+4. Choose **Return to agent** to give the agent the same page. If it has
+   already ended its turn, send a follow-up such as “Continue”. Returning
+   control does not submit a prompt.
+5. **×** hides the panel and releases manual control. Reopening it, switching
+   sessions or returning from the background never reclaims control automatically.
+   **Stop** and its confirmation, or `/browser default`, close this session’s
+   browser and discard the temporary profile. The usual agent-managed behavior
+   resumes on the next prompt.
+
+Each running browser has a separate display, profile and Playwright connection.
+By default two can run per worker. Additional sessions wait for a free slot.
+A browser closes after 15 minutes without a connected viewer or an agent
+action. Queued requests expire after 15 minutes. A worker restart also ends
+the browser. See [limits and user permissions](admin.md#interactive-browser).
+
+On the next Twarm turn Claude Code receives a session-specific
+`twarm_browser` MCP server. Codex receives the session's local browser tool
+through application context. Standard agent permissions still apply. A
+restricted Codex sandbox may ask you to approve the individual tool command.
+Policies that forbid the connection prevent the agent from controlling the
+browser. You can still use the Web UI to interact with it directly.
+
+The viewer loads [noVNC](https://github.com/novnc/noVNC) on demand over
+the existing authenticated WebSocket routes. No public VNC or browser
+debugging port is required. Twarm does not save screen traffic or keystrokes
+to the chat. The agent can see the page after handoff and can record page
+contents in its normal tool output. Other authorized viewers can watch the
+screen during manual control. Grant access only to trusted users. The browser
+uses the worker account and its network access. Separate profiles do not
+isolate mutually untrusted users on the same host.
+
 ## Mobile notifications
 
 Turn-completion notifications cover all visible user sessions, including sessions on other workers. They use Web Push and can arrive while the installed web app is closed. Enable notifications separately on each device from **Settings** at the bottom of the session sidebar.
@@ -530,6 +578,19 @@ OpenAI Codex is copyright 2025 OpenAI, licensed under Apache License 2.0. Its up
 The local diagram bundle uses [Mermaid 12.2.0](https://github.com/mermaid-js/mermaid/releases/tag/mermaid%4012.2.0), under the MIT license, with DOMPurify 3.4.17, KaTeX 0.18.10 and patched js-yaml 4.3.2. Its [third-party notices](../internal/admin/static/webui-mermaid-LICENSE.txt) and [package inventory](../internal/admin/static/webui-mermaid-dependencies.json) include the dependencies actually bundled. The lockfile pins build dependencies; `npm run build:mermaid` regenerates the runtime, notices and inventory from `internal/admin/mermaid/renderer.js`. The build replaces Mermaid's precompiled js-yaml 4.3.0 chunk with the compatible patched package, checking the upstream chunk's SHA-256 before replacement. `npm run build:mermaid -- --check` verifies committed output byte for byte and runs in the browser CI checks. `npm run security:audit` checks both the entire npm lockfile and every shipped package version, including prebundled dependencies absent from the lockfile. See [browser security verification](browser-security.md) for advisory triage and the build replacement. These are development steps; Go builds and installations use the committed assets and need no Node.js tooling.
 
 ## Browser regression checks
+
+For the optional end-to-end check, prepare a separate Linux worker home with
+the browser dependencies and install the development Playwright engines.
+The test uses a local HTTPS gateway and two sessions. It checks a real
+noVNC click, agent exclusion, handoff and teardown against a local test page.
+It does not call a model or install packages.
+
+```sh
+export TWARM_TEST_BROWSER_HOME=/absolute/path/to/isolated/worker-home
+go test -race -count=1 ./internal/worker -run '^TestInteractiveBrowserLoopback$'
+WEBUI_BROWSER=webkit go test -race -count=1 ./internal/worker -run '^TestInteractiveBrowserLoopback$'
+unset TWARM_TEST_BROWSER_HOME
+```
 
 Install the pinned development browser tooling and run all browser checks:
 

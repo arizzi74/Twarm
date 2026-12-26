@@ -899,6 +899,12 @@ func (c *Client) StartTurnWithImages(ctx context.Context, threadID, text string,
 		Turn json.RawMessage `json:"turn"`
 	}
 	params := map[string]any{"threadId": threadID, "input": input}
+	var extra json.RawMessage
+	if c.config.TurnContext != nil {
+		if extra = c.config.TurnContext(threadID); len(extra) != 0 {
+			params["additionalContext"] = extra
+		}
+	}
 	if err := c.request(ctx, "turn/start", params, &reply, false); err != nil {
 		return Turn{}, err
 	}
@@ -911,6 +917,9 @@ func (c *Client) StartTurnWithImages(ctx context.Context, threadID, text string,
 	}
 	if turn.ThreadID == "" {
 		turn.ThreadID = threadID
+	}
+	if string(extra) == "{}" && c.config.TurnContextCleared != nil && turn.ThreadID == threadID {
+		c.config.TurnContextCleared(threadID)
 	}
 	c.mu.Lock()
 	c.active[threadID] = turn.ID

@@ -97,7 +97,8 @@ func (s *Store) RegisterConnection(ctx context.Context, token string, connection
 		SupportsWebUISessionCreation  bool   `json:"supports_webui_session_creation,omitempty"`
 		SupportsSessionEditing        bool   `json:"supports_session_editing,omitempty"`
 		SupportsSessionArchives       bool   `json:"supports_session_archives,omitempty"`
-	}{hello.AgentKind, hello.SupportsWorkerRuntimeSettings, hello.SupportsCodexSessionDefaults, hello.SupportsSessionDeletion, hello.ProtocolMin, hello.ProtocolMax, hello.SupportsImageInput, hello.SupportsFileInput, hello.MaxFileBytes, hello.SupportsSessionWorkspaces, hello.SupportsWebUISessionCreation, hello.SupportsSessionEditing, hello.SupportsSessionArchives})
+		SupportsInteractiveBrowser    bool   `json:"supports_interactive_browser,omitempty"`
+	}{hello.AgentKind, hello.SupportsWorkerRuntimeSettings, hello.SupportsCodexSessionDefaults, hello.SupportsSessionDeletion, hello.ProtocolMin, hello.ProtocolMax, hello.SupportsImageInput, hello.SupportsFileInput, hello.MaxFileBytes, hello.SupportsSessionWorkspaces, hello.SupportsWebUISessionCreation, hello.SupportsSessionEditing, hello.SupportsSessionArchives, hello.SupportsInteractiveBrowser})
 	if err != nil {
 		return Worker{}, fmt.Errorf("registry: marshal hello metadata: %w", err)
 	}
@@ -124,7 +125,7 @@ func (s *Store) RegisterConnection(ctx context.Context, token string, connection
         RETURNING worker_id, name, COALESCE(hostname, ''), os, arch,
                   COALESCE(worker_version, ''), enabled, connectivity,
                   connection_id, connected_at, last_seen_at, heartbeat_metadata,
-                  created_at, updated_at`,
+                  created_at, updated_at, browser_limit`,
 		workerID, hello.WorkerName, hello.Hostname, hello.OS, hello.Arch,
 		hello.WorkerVersion, connectionID, string(helloMetadata)).Scan(workerScanTargets(&worker)...)
 	if errors.Is(err, sql.ErrNoRows) {

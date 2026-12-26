@@ -45,6 +45,7 @@ window.TwarmWebUsers = function ({ $, el, button, call, sensitiveCall, sessions,
       if (user.can_create_sessions) access.push('Create sessions');
       if (user.can_use_voice) access.push('GPT Live');
       if (user.can_bind_telegram) access.push('Bind Telegram bots');
+      if (user.can_view_browser) access.push(user.can_control_browser ? 'Control Interactive Browser' : 'View Interactive Browser');
       info.append(el('p', 'muted', access.join(' · ')));
     }
     item.append(info);
@@ -124,6 +125,8 @@ window.TwarmWebUsers = function ({ $, el, button, call, sensitiveCall, sessions,
     $('user-create').checked = !!grants?.can_create_sessions;
     $('user-voice').checked = !!grants?.can_use_voice;
     $('user-telegram').checked = !!grants?.can_bind_telegram;
+    $('user-browser-view').checked = !!grants?.can_view_browser;
+    $('user-browser-control').checked = !!grants?.can_control_browser;
     $('user-disabled').checked = !!user?.disabled;
     $('user-disabled-row').hidden = $('user-edit-note').hidden = !user;
     $('user-edit-note').textContent = user?.enrolled ? 'Saving signs this user out on every device and clears draft recovery and notifications. Their passkeys stay registered.' : 'Saving cancels the previous link. Choose New invitation to send a replacement.';
@@ -179,7 +182,8 @@ window.TwarmWebUsers = function ({ $, el, button, call, sensitiveCall, sessions,
     const all = admin || $('user-scope').value === 'all';
     const settings = { name, is_admin: admin, disabled: $('user-disabled').checked, revision: edit?.revision || 0,
       all_sessions: all, session_ids: all ? [] : sessionInputs().filter(input => input.checked).map(input => input.value),
-      can_create_sessions: admin || $('user-create').checked, can_use_voice: admin || $('user-voice').checked, can_bind_telegram: admin || $('user-telegram').checked };
+      can_create_sessions: admin || $('user-create').checked, can_use_voice: admin || $('user-voice').checked, can_bind_telegram: admin || $('user-telegram').checked,
+      can_view_browser: admin || $('user-browser-view').checked, can_control_browser: admin || $('user-browser-control').checked };
     $('user-error').hidden = true;
     setBusy(true);
     try {
@@ -218,6 +222,8 @@ window.TwarmWebUsers = function ({ $, el, button, call, sensitiveCall, sessions,
   $('user-add').addEventListener('click', () => open());
   $('user-role').addEventListener('change', mode);
   $('user-scope').addEventListener('change', mode);
+  $('user-browser-control').addEventListener('change', event => { if (event.target.checked) $('user-browser-view').checked = true; });
+  $('user-browser-view').addEventListener('change', event => { if (!event.target.checked) $('user-browser-control').checked = false; });
   $('user-search').addEventListener('input', filter);
   $('user-sessions').addEventListener('change', filter);
   section.addEventListener('toggle', refresh);

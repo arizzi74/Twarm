@@ -56,8 +56,12 @@ type ClientInfo struct {
 // Config controls a Client. Command defaults to "codex" and each request gets
 // RequestTimeout when its caller did not already provide a deadline.
 type Config struct {
-	Command string
-	Args    []string
+	// TurnContext supplies worker-owned, thread-local application context.
+	TurnContext func(thread string) json.RawMessage
+	// TurnContextCleared runs only after Codex accepts an explicit {} clear.
+	TurnContextCleared func(thread string)
+	Command            string
+	Args               []string
 	// WorkingDirectory becomes the app-server process working directory.
 	WorkingDirectory string
 	// LocalSocket is an optional private attachment endpoint provided by an

@@ -49,7 +49,7 @@ Changing an account before enrollment cancels its pending link.
 
 ### Regular users
 
-A new regular user starts with no shared sessions and all three optional
+A new regular user starts with no shared sessions and all optional
 permissions off. Select **All current and future sessions**, or use
 **Selected sessions only** and filter by session, worker or folder. Access
 includes existing conversation history, sending prompts, answering questions
@@ -62,6 +62,8 @@ restoration, worker settings, gateway settings and user accounts.
 | Create sessions | Browse permitted workspace directories and create sessions on enabled workers. A creator with selected access automatically gets each new session they create. |
 | Use advanced voice mode | Start GPT Live calls when enabled by an administrator. Calls use the gateway’s configured OpenAI account. Session listing, switching and history stay within that user’s access. |
 | Bind Telegram bots | Attach, detach or move an existing bot between accessible sessions. A bot attached to a hidden session is unavailable. Telegram account and chat allowlists stay separate. |
+| View Interactive Browser | Watch a running browser in an accessible session. The screen may show signed-in pages or private information. |
+| Control Interactive Browser | Start or stop the session’s browser, take the keyboard and pointer, and return control to the agent. Includes viewing. Only administrators can approve installation on the worker. |
 
 **Share only with people you trust to use the worker.** An agent runs with
 its existing system permissions. Session sharing controls what the gateway
@@ -142,6 +144,7 @@ The browser uses these endpoints:
 | `DELETE /tgw/api/v1/admin/workers/{id}` | Revokes a worker. |
 | `DELETE /tgw/api/v1/admin/workers/{id}/purge` | Permanently deletes a revoked worker and its related gateway database records; requires `{"confirmed":true}`. |
 | `POST /tgw/api/v1/admin/workers/{id}/rotate-token` | Returns a replacement worker authentication token. |
+| `PUT /tgw/api/v1/admin/workers/{id}/browser-limit` | Saves the maximum simultaneous interactive browsers for an enabled worker. Send an integer from 1 to 8, for example `{"limit":2}`. Requires recent administrator authentication. |
 | `GET, PUT /tgw/api/v1/admin/workers/{id}/runtime-settings` | Reads or changes a supported Codex worker's session defaults or a dedicated Claude Code worker's runtime settings over its live connection. Writes require recent authentication. |
 
 All state-changing admin requests require the exact configured `Origin`, the strict
@@ -150,6 +153,25 @@ the browser to a five-minute, server-persisted WebAuthn session. Admin sessions
 are opaque hashed random tokens, normally expire after eight hours, and can be revoked.
 Worker tokens are only included in the installer redemption or legacy
 create/rotate response and are never logged or returned later.
+
+## Interactive Browser
+
+On supported workers, open **Workers → Interactive Browser** to set **Maximum
+simultaneous browsers**. The gateway defaults to two per worker. On a
+memory-constrained machine, start with one. The limit applies across all
+users and sessions of that worker. Other sessions wait for a free slot.
+Lowering the limit keeps open browsers running and affects new starts.
+
+Saving the limit requires administrator authentication within the last five
+minutes. It does not install software or start a browser. Each session keeps
+its agent’s usual browser behavior until someone selects **Interactive Browser**
+in that session. An administrator can approve installation there if a worker
+reports missing dependencies.
+
+The permissions under **Users** govern the live screen and direct browser
+controls. Everyone who can prompt the agent in a shared coding session can
+still ask it to interact with web pages. When granting access, consider which
+accounts may already be signed in.
 
 ## Codex worker defaults
 

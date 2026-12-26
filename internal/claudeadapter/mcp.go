@@ -22,15 +22,10 @@ func (s *server) mcpRPC(peer *peer, msg rpcMessage, params params) {
 		rpcError(peer, msg.ID, -32602, protocol.ClaudeMCPUsage)
 		return
 	}
-	p := s.runners[t.ID]
-	if p == nil {
-		var err error
-		p, err = s.startProcess(t)
-		if err != nil {
-			rpcError(peer, msg.ID, -32602, err.Error())
-			return
-		}
-		s.runners[t.ID] = p
+	p, err := s.controlProcess(t)
+	if err != nil {
+		rpcError(peer, msg.ID, -32602, err.Error())
+		return
 	}
 	if p.mcpGate == nil {
 		p.mcpGate = make(chan struct{}, 1)

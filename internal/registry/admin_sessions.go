@@ -134,7 +134,11 @@ func (s *Store) RevokeAdminBrowserSessions(ctx context.Context, token string, ta
 	if target != nil && result.RowsAffected() == 0 {
 		return ErrAdminSessionInvalid
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.notifyWebAccessChanges()
+	return nil
 }
 
 // CompleteAdminLogin consumes a verified ceremony and rotates its bound

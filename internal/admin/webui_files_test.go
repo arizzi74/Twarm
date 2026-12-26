@@ -290,15 +290,21 @@ type webUIFileFixture struct {
 	t                                 *testing.T
 	ctx                               context.Context
 	store                             *registry.Store
+	console                           *Server
 	client                            *http.Client
 	worker                            *websocket.Conn
-	adminToken                        string
+	adminToken, workerToken           string
 	workerID, runtimeID, connectionID uuid.UUID
 	session                           protocol.Session
 	sequence                          uint64
 }
 
 func newWebUIFileFixture(t *testing.T, supported bool) *webUIFileFixture {
+	t.Helper()
+	return newWebUIWorkerFixture(t, supported, false)
+}
+
+func newWebUIWorkerFixture(t *testing.T, files, browser bool) *webUIFileFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
@@ -326,21 +332,29 @@ func newWebUIFileFixture(t *testing.T, supported bool) *webUIFileFixture {
 	server := httptest.NewTLSServer(mux)
 	t.Cleanup(server.Close)
 	f.client = passkeyHTTPClient(t, server)
-	f.worker, _, err = websocket.Dial(ctx, "wss"+strings.TrimPrefix(passkeyTestOrigin, "https")+"/tgw/api/v1/workers/connect", &websocket.DialOptions{HTTPClient: f.client, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + workerToken}}})
+	f.workerToken, f.console = workerToken, console
+	f.connectWorker(files, browser)
+	f.session = protocol.Session{ID: uuid.NewString(), WorkerID: f.workerID.String(), RuntimeID: f.runtimeID.String(), ThreadID: "file-thread", Name: "File session", CWD: "/work", State: "idle", UpdatedAt: time.Now().UTC()}
+	f.ingestSession()
+	return f
+}
+
+func (f *webUIFileFixture) connectWorker(files, browser bool) {
+	t := f.t
+	t.Helper()
+	worker, _, err := websocket.Dial(f.ctx, "wss"+strings.TrimPrefix(passkeyTestOrigin, "https")+"/tgw/api/v1/workers/connect", &websocket.DialOptions{HTTPClient: f.client, HTTPHeader: http.Header{"Authorization": []string{"Bearer " + f.workerToken}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { f.worker.CloseNow() })
-	f.send("hello", map[string]any{"worker_id": f.workerID.String(), "worker_name": "File test worker", "os": "linux", "arch": "amd64", "protocol_min": 1, "protocol_max": 1, "supports_webui": true, "supports_webui_files": supported,
+	f.worker = worker
+	t.Cleanup(func() { worker.CloseNow() })
+	f.send("hello", map[string]any{"worker_id": f.workerID.String(), "worker_name": "File test worker", "os": "linux", "arch": "amd64", "protocol_min": 1, "protocol_max": 1, "supports_webui": true, "supports_webui_files": files, "supports_interactive_browser": browser,
 		"runtimes": []protocol.Runtime{{ID: f.runtimeID.String(), WorkerID: f.workerID.String(), ProfileID: "main", Name: "Main", Generation: 1, State: "running"}}})
 	ack, err := protocol.Payload[protocol.HelloAck](f.read("hello_ack"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.connectionID = uuid.MustParse(ack.ConnectionID)
-	f.session = protocol.Session{ID: uuid.NewString(), WorkerID: f.workerID.String(), RuntimeID: f.runtimeID.String(), ThreadID: "file-thread", Name: "File session", CWD: "/work", State: "idle", UpdatedAt: time.Now().UTC()}
-	f.ingestSession()
-	return f
 }
 
 func (f *webUIFileFixture) ingestSession() {

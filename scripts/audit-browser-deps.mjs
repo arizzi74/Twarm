@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Audit the build lockfile AND every version actually compiled into the browser
-// bundle, including packages Mermaid ships prebundled outside our npm tree.
+// Audit the build lockfile, both shipped browser bundles (including packages
+// prebundled outside our npm tree), and the optional worker-side MCP install.
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -8,8 +8,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const inventory = JSON.parse(await readFile(path.join(root, 'internal/admin/static/webui-mermaid-dependencies.json'), 'utf8'));
-if (inventory.schema !== 1 || !Array.isArray(inventory.packages) || !inventory.packages.length) throw new Error('Invalid browser dependency inventory.');
+const inventory = { packages: [] };
+for (const component of ['mermaid', 'novnc']) {
+  const bundle = JSON.parse(await readFile(path.join(root, 'internal/admin/static/webui-' + component + '-dependencies.json'), 'utf8'));
+  if (bundle.schema !== 1 || !Array.isArray(bundle.packages) || !bundle.packages.length) throw new Error('Invalid browser dependency inventory.');
+  inventory.packages.push(...bundle.packages);
+}
+const tools = JSON.parse(await readFile(path.join(root, 'internal/browserdeps/mcp-lock.json'), 'utf8'));
+const packages = Object.entries(tools.packages || {}).filter(([key]) => key !== '');
+if (tools.lockfileVersion !== 3 || !tools.packages?.['']?.dependencies?.['@playwright/mcp'] || packages.length !== 3) {
+  throw new Error('Review the worker browser tool lockfile and dependency inventory.');
+}
+for (const [key, item] of packages) {
+  if (!key.startsWith('node_modules/')) throw new Error('Unexpected worker browser package path.');
+  inventory.packages.push({name:key.slice('node_modules/'.length), version:item.version});
+}
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 function audit(directory, label) {
   const result = spawnSync(npm, ['audit', '--package-lock-only', '--ignore-scripts', '--audit-level=low', '--json'], { cwd: directory, encoding: 'utf8', timeout: 120000 });
@@ -41,7 +54,7 @@ try {
   await writeFile(path.join(directory, 'package.json'), JSON.stringify(manifest));
   await writeFile(path.join(directory, 'package-lock.json'), JSON.stringify({ name: manifest.name, version: manifest.version, lockfileVersion: 3, requires: true, packages }));
   const lockClean = audit(root, 'Build lockfile (including development dependencies)');
-  const bundleClean = audit(directory, `Shipped browser bundle (${inventory.packages.length} exact package versions)`);
+  const bundleClean = audit(directory, `Shipped browser assets and optional worker tools (${inventory.packages.length} exact package versions)`);
   if (!lockClean || !bundleClean) process.exitCode = 1;
 } finally {
   await rm(directory, { recursive: true, force: true });

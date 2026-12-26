@@ -227,6 +227,7 @@ type Worker struct {
 	ConnectedAt       *time.Time
 	LastSeenAt        *time.Time
 	HeartbeatMetadata json.RawMessage
+	BrowserLimit      int
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -263,7 +264,7 @@ func (s *Store) CreateWorker(ctx context.Context, in CreateWorkerInput) (Worker,
         RETURNING worker_id, name, COALESCE(hostname, ''), os, arch,
                   COALESCE(worker_version, ''), enabled, connectivity,
                   connection_id, connected_at, last_seen_at, heartbeat_metadata,
-                  created_at, updated_at`,
+                  created_at, updated_at, browser_limit`,
 		in.ID, in.Name, in.Hostname, in.OS, in.Arch, in.Version, in.TokenHash).Scan(workerScanTargets(&worker)...)
 	if err != nil {
 		return Worker{}, fmt.Errorf("registry: create worker: %w", err)
@@ -293,7 +294,7 @@ func validateWorkerInput(in CreateWorkerInput) error {
 func (s *Store) ListWorkers(ctx context.Context) ([]Worker, error) {
 	rows, err := s.pool.Query(ctx, `SELECT worker_id, name, COALESCE(hostname, ''), os, arch,
         COALESCE(worker_version, ''), enabled, connectivity, connection_id,
-        connected_at, last_seen_at, heartbeat_metadata, created_at, updated_at
+        connected_at, last_seen_at, heartbeat_metadata, created_at, updated_at, browser_limit
         FROM workers ORDER BY created_at, worker_id`)
 	if err != nil {
 		return nil, fmt.Errorf("registry: list workers: %w", err)
@@ -316,7 +317,7 @@ func (s *Store) ListWorkers(ctx context.Context) ([]Worker, error) {
 func workerScanTargets(w *Worker) []any {
 	return []any{&w.ID, &w.Name, &w.Hostname, &w.OS, &w.Arch, &w.Version,
 		&w.Enabled, &w.Connectivity, &w.ConnectionID, &w.ConnectedAt, &w.LastSeenAt,
-		&w.HeartbeatMetadata, &w.CreatedAt, &w.UpdatedAt}
+		&w.HeartbeatMetadata, &w.CreatedAt, &w.UpdatedAt, &w.BrowserLimit}
 }
 
 // RevokeWorker disables a worker and fences any active connection.
@@ -367,7 +368,7 @@ func (s *Store) AuthenticateWorker(ctx context.Context, token string) (Worker, e
 	var storedHash []byte
 	err := s.pool.QueryRow(ctx, `SELECT auth_token_hash, worker_id, name, COALESCE(hostname, ''), os, arch,
         COALESCE(worker_version, ''), enabled, connectivity, connection_id,
-        connected_at, last_seen_at, heartbeat_metadata, created_at, updated_at
+        connected_at, last_seen_at, heartbeat_metadata, created_at, updated_at, browser_limit
         FROM workers WHERE auth_token_hash = $1 AND enabled = TRUE`, digest[:]).Scan(append([]any{&storedHash}, workerScanTargets(&worker)...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Worker{}, ErrInvalidToken

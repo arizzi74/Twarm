@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -170,14 +171,32 @@ func (b *claudeTestBrowser) success(method string, params any) webUIRPC {
 
 // The real gateway registry, dispatcher, authenticated worker socket, worker
 // Agent, native CLI bridge, WebUI relay, history fallback and outbox run here.
-func TestClaudeWorkerIntegration(t *testing.T) {
+type claudeWorkerFixture struct {
+	ctx                   context.Context
+	agent                 *Agent
+	gw                    *gatewayRun
+	registryStore         *registry.Store
+	probe                 *sql.DB
+	telegram              *telegramRecorder
+	runtime               protocol.Runtime
+	workerID              uuid.UUID
+	local                 *Store
+	nativeRoot, statePath string
+	a, b                  registry.AdminSession
+}
+
+func startClaudeWorkerFixture(t *testing.T, home string, timeout time.Duration) *claudeWorkerFixture {
+	t.Helper()
 	t.Setenv("MACT_CLAUDE_WORKER_TEST_HELPER", "1")
-	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	t.Cleanup(cancel)
 	root := t.TempDir()
 	// Native cleanup must never inspect the test runner's real Claude data.
 	nativeRoot := filepath.Join(root, "native-claude")
-	t.Setenv("HOME", root)
+	if home == "" {
+		home = root
+	}
+	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", nativeRoot)
 	binary, err := os.Executable()
 	if err != nil {
@@ -203,7 +222,7 @@ func TestClaudeWorkerIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer local.Close()
+	t.Cleanup(func() { _ = local.Close() })
 	cfg := config.WorkerConfig{AgentKind: "claude", WorkerID: workerID.String(), Name: "Claude integration", GatewayURL: "wss://gateway.example/tgw/api/v1/workers/connect", TokenFile: tokenPath, StateFile: statePath,
 		AllowedWorkspaceRoots: []string{root}, Runtimes: []config.RuntimeProfile{{ID: "claude", Name: "Claude Code", ClaudeBinary: cli, WorkingDirectory: root, Autostart: true, RestartPolicy: "on-failure"}}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -213,13 +232,13 @@ func TestClaudeWorkerIntegration(t *testing.T) {
 	}
 	telegram := &telegramRecorder{}
 	gw := startControlGateway(t, registryStore, telegram, logger)
-	defer gw.close()
+	t.Cleanup(gw.close)
 	slot := &gatewaySlot{}
 	slot.set(gw)
 	agent.newConnection = dialTestServer(slot)
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(ctx) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		select {
 		case err := <-done:
@@ -229,7 +248,7 @@ func TestClaudeWorkerIntegration(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Error("Claude worker did not stop")
 		}
-	}()
+	})
 	waitControl(t, func() bool { return len(agent.manager.Snapshot()) == 1 && len(gw.hub.ConnectedWorkers()) == 1 })
 	runtime := agent.manager.Snapshot()[0]
 	create := func(name string) registry.AdminSession {
@@ -264,7 +283,18 @@ func TestClaudeWorkerIntegration(t *testing.T) {
 		})
 		return selected
 	}
-	a, b := create("alpha"), create("beta")
+	return &claudeWorkerFixture{
+		ctx: ctx, agent: agent, gw: gw, registryStore: registryStore, probe: probe, telegram: telegram,
+		runtime: runtime, workerID: workerID, local: local, nativeRoot: nativeRoot, statePath: statePath,
+		a: create("alpha"), b: create("beta"),
+	}
+}
+
+func TestClaudeWorkerIntegration(t *testing.T) {
+	f := startClaudeWorkerFixture(t, "", 35*time.Second)
+	ctx, agent, gw, registryStore := f.ctx, f.agent, f.gw, f.registryStore
+	probe, telegram, runtime, workerID, local := f.probe, f.telegram, f.runtime, f.workerID, f.local
+	nativeRoot, statePath, a, b := f.nativeRoot, f.statePath, f.a, f.b
 	dashboard, err := registryStore.AdminDashboardSnapshot(ctx)
 	if err != nil || len(dashboard.Workers) != 1 || dashboard.Workers[0].AgentKind != "claude" || !dashboard.Workers[0].SupportsWorkerRuntimeSettings || !dashboard.Workers[0].SupportsSessionDeletion || dashboard.Workers[0].SupportsSessionArchives || len(dashboard.Sessions) != 2 {
 		t.Fatal("Claude worker inventory or capabilities were not published", err)

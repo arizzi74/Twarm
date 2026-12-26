@@ -312,3 +312,83 @@
   .subagent-branch{display:none}
   .subagents .subagent-list{padding-left:7px}
 }
+
+/* Interactive browser. The chat keeps its own scroll position in split view. */
+#show-browser{display:inline-flex;align-items:center;justify-content:center;gap:7px;flex-shrink:0;position:relative}
+#show-browser[aria-expanded=true]{background:var(--surface);border-color:var(--accent)}
+#show-browser[data-active]{color:var(--success)}
+#show-browser[data-active]::after{content:"";position:absolute;background:currentColor;border:2px solid var(--bg);border-radius:50%;width:7px;height:7px;top:-4px;right:-4px}
+#show-browser[data-active=waiting]{color:var(--accent)}
+#browser-dock{min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:var(--panel);border-left:1px solid var(--border)}
+#browser-divider{position:absolute;width:12px;left:-6px;top:0;bottom:0;cursor:col-resize;touch-action:none;z-index:2}
+#browser-divider:is(:hover,:focus-visible,.moving)::after{content:"";position:absolute;inset:0 5px;background:var(--accent)}
+.browser-head,.browser-foot{display:flex;align-items:center;gap:9px;flex:none;padding:14px 16px}
+.browser-head{border-bottom:1px solid var(--border)}
+.browser-head>div{flex:1;min-width:0}
+.browser-head h2{font-size:1rem;margin:0}
+#browser-target{margin:6px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.browser-head button{display:inline-grid;place-items:center;flex:none;width:40px;padding:0}
+#browser-hide{font-size:1.55rem}
+.browser-body{display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);flex:1;min-height:0;background:var(--bg)}
+#browser-info,#browser-display{grid-area:1/1}
+#browser-display{min-height:0;min-width:0;overflow:hidden}
+#browser-display,#browser-display *{touch-action:none}
+#browser-display:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
+#browser-info{padding:clamp(12px,4vw,36px);align-self:center;justify-self:center;max-width:38em;max-height:100%;width:100%;overflow:auto;line-height:1.55}
+.browser-illustration{color:var(--accent)}
+#browser-summary{font-size:1.1rem;margin:16px 0 0;text-wrap:balance}
+#browser-message,#browser-alert{overflow-wrap:anywhere;white-space:pre-line;font-size:.92rem}
+#browser-message{color:var(--muted);margin:8px 0 18px}
+#browser-alert{padding:10px 16px;background:var(--surface);color:var(--error);margin:0;max-height:30%;overflow:auto}
+.browser-foot{flex-wrap:wrap;border-top:1px solid var(--border);padding-bottom:max(14px,env(safe-area-inset-bottom))}
+#browser-state{font-size:.82rem;color:var(--muted);display:flex;align-items:center;gap:7px;min-height:21px}
+#browser-state::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:currentColor}
+#browser-state[data-state=live]{color:var(--success)}
+#browser-state[data-state=human]{color:var(--codex)}
+#browser-state[data-state=busy]{color:var(--accent)}
+#browser-state[data-state=busy]::before{border:2px solid currentColor;border-right-color:transparent;background:none;animation:browser-busy .85s linear infinite}
+#browser-state[data-state=error],#browser-stop:hover{color:var(--error)}
+@keyframes browser-busy{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#browser-state[data-state=busy]::before{animation:none}}
+.browser-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.browser-foot .browser-actions{margin-left:auto}
+.browser-actions button{font-size:.85rem;padding:8px 11px}
+.browser-actions button[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+#browser-keys{display:inline-grid;place-items:center;min-width:40px;padding-inline:8px}
+#browser-type{font-size:16px;left:0;bottom:0;opacity:0;pointer-events:none}
+#shell.browser-wide #browser-size svg{transform:rotate(45deg)}
+#shell.browser-wide #browser-dock{position:absolute;inset:0;z-index:12;border:0}
+#shell.browser-wide #browser-divider{display:none}
+@media(min-width:1200px){
+  #shell.browser-split{grid-template-columns:220px minmax(0,1fr) clamp(400px,var(--browser-width,44%),calc(100% - 730px))}
+  #shell.browser-split .font-controls,#shell.browser-split #show-browser span,#shell.browser-split .keyboard-hint{display:none}
+  #shell.browser-split :is(.topbar,#composer,#connection,#transcript){padding-inline:14px}
+  #shell.browser-split .topbar{gap:7px}
+  #shell.browser-split .session-heading :is(h1,p){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #shell.browser-split #session-status{flex-wrap:wrap;gap:6px 12px}
+}
+@media(max-width:1199px){
+  #show-browser span,#browser-size{display:none}
+  #show-browser{width:39px;min-height:38px;padding:0}
+}
+@media(max-width:650px){
+  #show-browser{width:34px;min-height:34px}
+  .browser-head,.browser-foot{padding-inline-start:max(10px,env(safe-area-inset-left));padding-inline-end:max(10px,env(safe-area-inset-right));padding-block-start:9px;gap:6px}
+  .browser-head{padding-bottom:9px}
+  .browser-foot{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+  .browser-actions{gap:6px}
+  .browser-actions button{padding:7px 9px}
+}
+@media(max-width:400px){
+  #workspace:has(#show-browser:not([hidden])) #show-commands{font-size:0;min-width:34px}
+  #workspace:has(#show-browser:not([hidden])) #show-commands::before{content:"/";font-size:1rem}
+}
+@media(max-height:500px){
+  .browser-head,.browser-foot{padding-block:5px;gap:6px}
+  .browser-head button,.browser-actions button{min-height:33px;padding-block:5px}
+  .browser-illustration{display:none}
+  #browser-info{padding:12px 20px}
+  #browser-summary{margin:0}
+}
+.ios-home-screen #shell.browser-wide #browser-dock{top:calc(env(safe-area-inset-top,0px) + 20px)}
+#browser-display .browser-canvas{width:100%;height:100%}

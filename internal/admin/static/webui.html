@@ -24,6 +24,7 @@
   <script defer src="/tgw/webui/static/webui-files.js"></script>
   <script defer src="/tgw/webui/static/webui-live-voice.js"></script>
   <script defer src="/tgw/webui/static/webui-subagents.js"></script>
+  <script defer src="/tgw/webui/static/webui-browser.js" data-viewer="/tgw/webui/static/webui-novnc.js"></script>
   <script defer src="/tgw/webui/static/webui.js"></script>
 </head>
 <body>
@@ -43,6 +44,10 @@
         <button id="show-sessions" class="icon mobile-only" aria-label="Choose a session" aria-expanded="false" aria-controls="sidebar">☰</button>
         <div class="session-heading"><h1 id="session-title">Twarm</h1><p id="session-location">Choose a session to continue</p></div>
         <button id="show-goal" type="button" aria-haspopup="dialog" aria-controls="goal-dialog" aria-expanded="false" title="View active goal" hidden>Goal</button>
+        <button id="show-browser" class="quiet" type="button" aria-label="Interactive browser" title="Interactive browser" aria-controls="browser-dock" aria-expanded="false" hidden>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5c5.5 5.5 5.5 13.5 0 19-5.5-5.5-5.5-13.5 0-19Z"/></svg>
+          <span>Browser</span>
+        </button>
         <button id="show-commands" class="quiet" type="button" aria-label="Open command menu" aria-controls="command-panel" aria-expanded="false">/ Commands</button>
         <div class="font-controls" role="group" aria-label="Conversation font size"><button id="font-decrease" class="quiet" type="button" aria-label="Decrease font size" title="Decrease conversation font size">−</button><output id="font-size" aria-live="polite">14px</output><button id="font-increase" class="quiet" type="button" aria-label="Increase font size" title="Increase conversation font size">+</button></div>
         <button id="disconnect" class="quiet" hidden>Disconnect</button>
@@ -118,6 +123,46 @@
           <audio id="live-voice-audio" autoplay playsinline hidden></audio>
         </section>
       </form>
+    </section>
+    <section id="browser-dock" aria-labelledby="browser-title" hidden>
+      <div id="browser-divider" role="separator" aria-label="Resize browser panel" aria-orientation="vertical" aria-controls="browser-dock" tabindex="0"></div>
+      <header class="browser-head">
+        <div><h2 id="browser-title">Interactive browser</h2><p id="browser-target" class="small muted"></p></div>
+        <button id="browser-size" type="button" class="quiet" aria-label="Expand browser" title="Expand browser">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg>
+        </button>
+        <button id="browser-hide" type="button" class="quiet" aria-label="Return to chat" title="Return to chat">×</button>
+      </header>
+      <div class="browser-body">
+        <div id="browser-display" role="group" aria-label="Browser on the worker" hidden></div>
+        <div id="browser-info">
+          <svg class="browser-illustration" width="56" height="44" viewBox="0 0 56 44" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="2" y="2" width="52" height="40" rx="6"/><path d="M2 12h52M8 7h3m3 0h3m3 0h3M24 20l5 14 2-6 7-2Z" stroke-linejoin="round"/>
+          </svg>
+          <h3 id="browser-summary"></h3>
+          <p id="browser-message" role="status"></p>
+          <div class="browser-actions">
+            <button type="button" id="browser-back" class="quiet" hidden>Cancel</button>
+            <button type="button" id="browser-action" class="primary" hidden></button>
+          </div>
+        </div>
+      </div>
+      <p id="browser-alert" role="alert" hidden></p>
+      <footer class="browser-foot">
+        <span id="browser-state" role="status"></span>
+        <div class="browser-actions">
+          <button type="button" id="browser-zoom" class="quiet" hidden>1:1</button>
+          <button type="button" id="browser-pan" aria-pressed="false" hidden>Pan</button>
+          <button type="button" id="browser-keys" class="quiet" aria-label="Remote keyboard" title="Remote keyboard" aria-pressed="false" hidden>
+            <svg width="20" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <rect x="1" y="3" width="22" height="14" rx="2"/><path d="M4 7h2m2 0h2m2 0h2m2 0h4M4 10h3m2 0h2m2 0h2m2 0h3M7 13h10"/>
+            </svg>
+          </button>
+          <button type="button" id="browser-control" class="primary" hidden>Take control</button>
+          <button type="button" id="browser-stop" class="quiet" hidden>Stop</button>
+        </div>
+        <textarea id="browser-type" class="sr-only" aria-label="Type into remote browser" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
+      </footer>
     </section>
   </main>
   <dialog id="file-dialog" aria-labelledby="file-title" aria-describedby="file-message">

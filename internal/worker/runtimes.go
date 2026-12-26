@@ -17,6 +17,7 @@ import (
 	"github.com/iaia/telegramgw/internal/claudeadapter"
 	"github.com/iaia/telegramgw/internal/codexadapter"
 	"github.com/iaia/telegramgw/internal/config"
+	"github.com/iaia/telegramgw/internal/interactive"
 	"github.com/iaia/telegramgw/internal/protocol"
 )
 
@@ -39,6 +40,7 @@ type RuntimeHooks struct {
 
 // RuntimeManager supervises configured local Codex app-server profiles.
 type RuntimeManager struct {
+	browsers      *interactive.Manager
 	lifecycle     sync.RWMutex
 	attachments   map[string]*attachmentProxy
 	archiveScopes map[string]map[string]*nativeArchiveFence
@@ -265,7 +267,11 @@ func (m *RuntimeManager) startProfile(ctx context.Context, profile config.Runtim
 	if m.cfg.AgentKind == "claude" {
 		client, err = m.startClaudeProfile(ctx, profile)
 	} else {
-		client, err = m.start(ctx, codexadapter.Config{Command: profile.CodexBinary, WorkingDirectory: profile.WorkingDirectory, Stderr: io.Discard})
+		client, err = m.start(ctx, codexadapter.Config{
+			Command: profile.CodexBinary, WorkingDirectory: profile.WorkingDirectory, Stderr: io.Discard,
+			TurnContext:        func(thread string) json.RawMessage { return m.browsers.CodexContext(profile.ID, thread) },
+			TurnContextCleared: func(thread string) { m.browsers.CodexContextCleared(profile.ID, thread) },
+		})
 	}
 	if err != nil {
 		runtime.State = "failed"

@@ -135,6 +135,7 @@
       if (prompt.value.trim() === original.trim()) { prompt.value = ''; ctx.saveDraft(); }
     }
     function permitted(entry) {
+      if (entry.name === 'browser') return !!ctx.browser?.available();
       if (state.user?.is_admin) return true;
       if (['new', 'clear'].includes(entry.name)) return !!state.user?.can_create_sessions;
       return entry.kind !== 'gateway' && !['permissions', 'approvals', 'usage', 'fork', 'rename', 'delete', 'archive', 'tgdeletesession',
@@ -177,7 +178,7 @@
       matches = catalog.search(query).filter(entry => {
         if (!permitted(entry)) return false;
         if (!ctx.isClaude?.()) return entry.source !== 'claude';
-        if (entry.source === 'gateway') return true;
+        if (entry.source === 'gateway' || entry.name === 'browser') return true;
         return ['model', 'effort', 'permissions', 'status', 'usage', 'rename', 'new', 'clear', 'resume', 'delete', 'agents', 'copy', 'export', 'raw', 'diff', 'pwd', 'title', 'statusline', 'theme', 'tui', 'help', 'quit', 'stop', 'compact', 'skill', 'skills'].includes(entry.name);
       }); index = Math.min(index, Math.max(0, matches.length - 1)); paintSuggestions();
     }
@@ -430,6 +431,11 @@
       name = entry.name;
       const reason = unavailable(entry);
       if (reason) { show('/' + name); text(reason); return; }
+      if (name === 'browser') {
+        if (args && !['default', 'interactive'].includes(args)) { show('/browser'); text('Use /browser interactive or /browser default.', true); return; }
+        if (args && !ctx.browser.canControl()) { show('/browser'); text('Your account can only view a running browser. Use /browser.'); return; }
+        consume(original); close(); ctx.browser.open(args); return;
+      }
       if (name === 'tgrestartworker') {
         if (args) { show('/' + name); text('Use /tgrestartworker without arguments.', true); return; }
         const sessionID = state.selected.session_id;

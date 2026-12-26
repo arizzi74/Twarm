@@ -27,7 +27,8 @@ func (m *RuntimeManager) startClaudeProfile(ctx context.Context, profile config.
 	}
 	digest := sha256.Sum256([]byte(profile.ID))
 	bridge, err := claudeadapter.Start(ctx, claudeadapter.Config{
-		Command: profile.ClaudeBinary, WorkingDirectory: profile.WorkingDirectory,
+		BrowserEndpoint: func(thread string) string { return m.browsers.Endpoint(profile.ID, thread) },
+		Command:         profile.ClaudeBinary, WorkingDirectory: profile.WorkingDirectory,
 		StateDirectory: filepath.Join(filepath.Dir(m.cfg.StateFile), "claude", fmt.Sprintf("%x", digest[:8])),
 		SocketPath:     filepath.Join(dir, "s.sock"), Stderr: io.Discard,
 		Redact: func(value string) string { return m.store.redactor.Load().Redact(value) },

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "packages": [
+    {
+      "name": "@novnc/novnc",
+      "version": "1.7.0",
+      "prebundled": false
+    },
+    {
+      "name": "pako",
+      "version": "1.0.3",
+      "prebundled": true
+    }
+  ]
+}

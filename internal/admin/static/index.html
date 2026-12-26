@@ -204,6 +204,8 @@
         <label class="user-choice"><input type="checkbox" id="user-create"><span>Create sessions<small>Browse available workspace folders and create sessions on enabled workers. New sessions are automatically shared with their creator.</small></span></label>
         <label class="user-choice"><input type="checkbox" id="user-voice"><span>Use advanced voice mode<small>Make GPT Live calls using the gateway’s OpenAI account when voice is enabled.</small></span></label>
         <label class="user-choice"><input type="checkbox" id="user-telegram"><span>Bind Telegram bots<small>Connect, move or disconnect bots within accessible sessions. The bot’s Telegram owner can interact with the connected session.</small></span></label>
+        <label class="user-choice"><input type="checkbox" id="user-browser-view"><span>View Interactive Browser<small>See the live browser in shared sessions, including signed-in pages and anything entered on screen.</small></span></label>
+        <label class="user-choice"><input type="checkbox" id="user-browser-control"><span>Control Interactive Browser<small>Start or stop a browser and take control of its keyboard and pointer. Includes viewing. Only administrators can install dependencies.</small></span></label>
       </div>
       <label id="user-disabled-row" class="user-choice" hidden><input type="checkbox" id="user-disabled"><span>Disable account</span></label>
       <p id="user-edit-note" class="muted" hidden></p>
@@ -299,6 +301,22 @@
   </div>
   <div class="enrollment-actions"><button id="enrollment-new" class="secondary">Create new URL</button><button id="enrollment-cancel" class="danger">Cancel and revoke</button></div>
   <p class="muted enrollment-note">Changing access or creating a new URL revokes the previous unused URL first. Closing this dialog keeps the URL valid until it is used or expires; choose Cancel and revoke to disable it.</p>
+</dialog>
+<dialog id="worker-browser-dialog" class="bot-dialog" aria-labelledby="worker-browser-heading">
+  <div class="row bot-dialog-heading"><h2 id="worker-browser-heading">Interactive Browser</h2><button id="worker-browser-close" type="button" class="secondary">Close</button></div>
+  <p id="worker-browser-target"></p>
+  <form id="worker-browser-form" autocomplete="off">
+    <label>Maximum simultaneous browsers
+      <select id="worker-browser-limit" aria-describedby="worker-browser-help">
+        <option>1</option><option value="2">2 (default)</option><option>3</option><option>4</option>
+        <option>5</option><option>6</option><option>7</option><option>8</option>
+      </select>
+    </label>
+    <p class="muted" id="worker-browser-help">Each interactive session uses its own browser on this worker. Additional sessions wait for a free slot. Lowering the limit keeps existing browsers open.</p>
+    <p class="muted">Regular users need permission under Users. An administrator can install missing dependencies when starting a browser from a session.</p>
+    <p id="worker-browser-error" class="notice error" role="alert" hidden></p>
+    <div class="bot-dialog-actions"><button id="worker-browser-save" type="submit">Save limit</button></div>
+  </form>
 </dialog>
 <dialog id="worker-runtime-dialog" class="bot-dialog" aria-labelledby="worker-runtime-heading">
   <div class="row bot-dialog-heading"><h2 id="worker-runtime-heading">Claude Code settings</h2><button id="worker-runtime-close" type="button" class="secondary">Close</button></div>

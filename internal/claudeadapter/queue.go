@@ -19,18 +19,13 @@ func (s *server) beginTurn(t *savedThread, content []map[string]any) (*savedTurn
 		t.Turns = t.Turns[:len(t.Turns)-1]
 		return nil, nil, nil, err
 	}
-	proc := s.runners[t.ID]
-	if proc == nil {
-		var err error
-		proc, err = s.startProcess(t)
-		if err != nil {
-			turn.Status = "failed"
-			now := time.Now().Unix()
-			turn.CompletedAt = &now
-			_ = s.save(t)
-			return nil, nil, nil, err
-		}
-		s.runners[t.ID] = proc
+	proc, err := s.processForTurn(t)
+	if err != nil {
+		turn.Status = "failed"
+		now := time.Now().Unix()
+		turn.CompletedAt = &now
+		_ = s.save(t)
+		return nil, nil, nil, err
 	}
 	proc.beginLifecycle(t, turn.ID)
 	return turn, proc, userItem, nil
@@ -53,15 +48,7 @@ func (s *server) nextQueued(t *savedThread) {
 	}
 	entry := t.Queue[0]
 	t.Queue = t.Queue[1:]
-	var turn *savedTurn
-	var proc *process
-	var userItem map[string]any
-	var err error
-	if entry.SkillName != "" && (s.runners[t.ID] == nil || !hasNativeSkill(s.runners[t.ID].skills, entry.SkillName)) {
-		err = errQueuedSkillUnavailable
-	} else {
-		turn, proc, userItem, err = s.beginTurn(t, entry.Content)
-	}
+	turn, proc, userItem, err := s.beginTurn(t, entry.Content)
 	if err != nil {
 		t.Queue = nil
 		if len(t.Turns) > 0 {
@@ -73,6 +60,7 @@ func (s *server) nextQueued(t *savedThread) {
 		s.broadcast("error", map[string]any{"threadId": t.ID, "error": map[string]any{"message": "Claude Code could not start the queued message. Resend it after checking the worker."}})
 		return
 	}
+	proc.lifecycle.skillName = entry.SkillName
 	s.broadcast("thread/queue/changed", map[string]any{"threadId": t.ID})
 	s.admitTurn(t, turn, proc, userItem, entry.Content)
 }

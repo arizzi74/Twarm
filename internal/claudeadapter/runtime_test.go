@@ -108,6 +108,17 @@ func TestClaudeProcessHelper(t *testing.T) {
 	}
 	var mcpServers []map[string]any
 	_ = json.Unmarshal([]byte(os.Getenv("MACT_CLAUDE_HELPER_MCP")), &mcpServers)
+	for _, arg := range os.Args[1:] {
+		if raw, ok := strings.CutPrefix(arg, "--mcp-config="); ok {
+			var config struct{ MCPServers map[string]json.RawMessage }
+			if json.Unmarshal([]byte(raw), &config) != nil {
+				os.Exit(37)
+			}
+			for name := range config.MCPServers {
+				mcpServers = append(mcpServers, map[string]any{"name": name, "status": "connected"})
+			}
+		}
+	}
 	if mcpServers == nil {
 		mcpServers = []map[string]any{}
 	}

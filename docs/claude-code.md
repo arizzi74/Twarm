@@ -440,6 +440,13 @@ conversations.
 
 ## MCP connections
 
+With [Interactive Browser](webui.md#interactive-browser) active on a Linux
+worker, Claude Code receives an extra `twarm_browser` server for that session.
+Starting or stopping it does not interrupt an active turn. Twarm refreshes
+the idle Claude process when the next turn or MCP request needs the changed
+configuration and resumes the same conversation. It leaves project and user
+MCP configuration files untouched.
+
 `/mcp` in a Claude Code session in the WebUI or Telegram reports that session’s
 native MCP server names, connection states and tool counts. `/mcp verbose` also
 shows the scope, server version and tool names (up to 100 per server).

@@ -51,6 +51,7 @@ type Hello struct {
 	AgentKind                     string    `json:"agent_kind,omitempty"`
 	SupportsWebUI                 bool      `json:"supports_webui,omitempty"`
 	SupportsWebUIFiles            bool      `json:"supports_webui_files,omitempty"`
+	SupportsInteractiveBrowser    bool      `json:"supports_interactive_browser,omitempty"`
 	SupportsWebUIUploads          bool      `json:"supports_webui_uploads,omitempty"`
 	SupportsWorkerUpdate          bool      `json:"supports_worker_update,omitempty"`
 	SupportsWorkerRuntimeSettings bool      `json:"supports_worker_runtime_settings,omitempty"`
@@ -77,6 +78,7 @@ type Hello struct {
 }
 
 type HelloAck struct {
+	BrowserLimit             int    `json:"browser_limit,omitempty"`
 	ConnectionID             string `json:"connection_id"`
 	HeartbeatIntervalSeconds int    `json:"heartbeat_interval_seconds"`
 	ResumeFromEventSeq       uint64 `json:"resume_from_event_seq"`
@@ -86,6 +88,7 @@ type Heartbeat struct {
 	AgentKind                     string    `json:"agent_kind,omitempty"`
 	SupportsWebUI                 bool      `json:"supports_webui,omitempty"`
 	SupportsWebUIFiles            bool      `json:"supports_webui_files,omitempty"`
+	SupportsInteractiveBrowser    bool      `json:"supports_interactive_browser,omitempty"`
 	SupportsWebUIUploads          bool      `json:"supports_webui_uploads,omitempty"`
 	SupportsWorkerUpdate          bool      `json:"supports_worker_update,omitempty"`
 	SupportsWorkerRuntimeSettings bool      `json:"supports_worker_runtime_settings,omitempty"`

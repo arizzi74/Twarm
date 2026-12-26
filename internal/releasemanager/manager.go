@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iaia/telegramgw/internal/browserdeps"
 	"github.com/iaia/telegramgw/internal/buildinfo"
 )
 
@@ -72,6 +73,7 @@ const usage = `Install and update Twarm from verified GitHub Releases.
 
 Usage:
   twarm setup [gateway|worker|claude-worker]
+  twarm setup browser
   twarm setup voice [--model base|small] [--threads 1..32]
   twarm finish gateway
   twarm https refresh
@@ -88,6 +90,7 @@ The mact and codex-telegramgw commands remain supported for compatibility.
 Install and update accept --version vMAJOR.MINOR.PATCH and --repo OWNER/REPOSITORY.
 Run gateway administration with sudo and worker administration as its user.
 Setup defaults to gateway under sudo/root and worker otherwise.
+Browser setup prepares optional Interactive Browser tools for the Linux worker user.
 Gateway setup reuses ./gateway.json and ./secrets.env or prompts for settings.
 Voice setup downloads a verified helper and pinned multilingual base or small model,
 enables voice, and restarts only the gateway. Fresh setup uses base and two threads;
@@ -210,7 +213,16 @@ func Execute(ctx context.Context, args []string, out, errOut io.Writer) int {
 	}
 	var err error
 	if args[0] == "setup" {
-		if len(args) >= 2 && args[1] == "voice" {
+		if len(args) >= 2 && args[1] == "browser" {
+			if len(args) != 2 {
+				err = errors.New("usage: twarm setup browser")
+			} else {
+				err = browserdeps.Setup(ctx, func(message string) { fmt.Fprintln(out, message) })
+				if err == nil {
+					fmt.Fprintln(out, "Interactive Browser dependencies verified. Start a browser from a Twarm session to check display and sandbox support.")
+				}
+			}
+		} else if len(args) >= 2 && args[1] == "voice" {
 			var opts VoiceSetupOptions
 			opts, err = parseVoiceSetupOptions(args[2:])
 			if err == nil {

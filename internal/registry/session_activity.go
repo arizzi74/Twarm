@@ -268,6 +268,7 @@ func (s *Store) heartbeatActivityChanged(ctx context.Context, tx *dbTx, heartbea
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workers WHERE worker_id=$1 AND
         (connectivity<>'online' OR
          COALESCE(json_extract(heartbeat_metadata,'$.supports_session_workspaces'),0)<>COALESCE(json_extract($3,'$.supports_session_workspaces'),0) OR
+         COALESCE(json_extract(heartbeat_metadata,'$.supports_interactive_browser'),0)<>COALESCE(json_extract($3,'$.supports_interactive_browser'),0) OR
          COALESCE(json_extract(heartbeat_metadata,'$.supports_webui_session_creation'),0)<>COALESCE(json_extract($3,'$.supports_webui_session_creation'),0)))
       OR EXISTS(SELECT 1 FROM json_each($2) incoming LEFT JOIN runtimes runtime ON runtime.runtime_id=json_extract(incoming.value,'$.id')
         WHERE runtime.runtime_id IS NULL OR (json_extract(incoming.value,'$.generation')>=runtime.generation AND
@@ -388,6 +389,7 @@ func (s *Store) sessionInventoryRevision(ctx context.Context) (string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT json_object('kind','worker','id',worker_id,'name',name,
         'hostname',COALESCE(hostname,''),'enabled',enabled,'connectivity',connectivity,'version',COALESCE(worker_version,''),
         'workspaces',COALESCE(json_extract(heartbeat_metadata,'$.supports_session_workspaces'),0),
+        'browser',COALESCE(json_extract(heartbeat_metadata,'$.supports_interactive_browser'),0),'browser_limit',browser_limit,
         'creation',COALESCE(json_extract(heartbeat_metadata,'$.supports_webui_session_creation'),0)) AS entry FROM workers WHERE enabled=TRUE
       UNION ALL SELECT json_object('kind','runtime','id',runtime_id,'worker_id',worker_id,'name',name,
         'profile',profile_id,'generation',generation,'state',state,'codex',COALESCE(codex_version,''),

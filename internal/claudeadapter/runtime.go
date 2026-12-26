@@ -42,6 +42,9 @@ type LaunchSettings struct {
 }
 
 type Config struct {
+	// BrowserEndpoint returns this thread's temporary MCP socket, or an empty
+	// string for the native defaults. Called under the runtime's admission lock.
+	BrowserEndpoint  func(thread string) string
 	Command          string
 	Args             []string
 	WorkingDirectory string

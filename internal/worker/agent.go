@@ -17,6 +17,7 @@ import (
 	"github.com/iaia/telegramgw/internal/auth"
 	"github.com/iaia/telegramgw/internal/codexadapter"
 	"github.com/iaia/telegramgw/internal/config"
+	"github.com/iaia/telegramgw/internal/interactive"
 	"github.com/iaia/telegramgw/internal/protocol"
 )
 
@@ -80,6 +81,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.ctx = ctx
+	a.manager.browsers = interactive.New(ctx, a.browserTargetCurrent)
+	defer a.manager.browsers.Close()
 	runtimeDone := make(chan error, 1)
 	go func() { runtimeDone <- a.manager.Run(ctx) }()
 	defer func() { cancel(); <-runtimeDone; a.group.Wait() }()
@@ -119,6 +122,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	conn.browsers = a.manager.browsers
+	conn.browserCommand = a.browserCommand
 	conn.observeWebUI = a.observeWebUISession
 	conn.subagentsWebUI = a.webUISubagents
 	conn.followupWebUI = a.subagentFollowup

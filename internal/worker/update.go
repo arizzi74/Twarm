@@ -204,6 +204,9 @@ func (a *Agent) prepareUpdate(ctx context.Context, ttl time.Duration) (UpdateLea
 	if a.update != nil {
 		return UpdateLease{}, errors.New("worker update: another update is already prepared")
 	}
+	if a.manager != nil && a.manager.browsers.Busy() {
+		return UpdateLease{}, errors.New("worker update: an interactive browser or installation is active")
+	}
 	if len(a.archiveAdmissions) != 0 {
 		return UpdateLease{}, errors.New("worker update: a session archive or restore job is running")
 	}

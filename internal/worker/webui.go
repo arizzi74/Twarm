@@ -34,6 +34,7 @@ type webUIRelays struct {
 	inputBytes int // queued and in-flight browser input, protected by mu
 	clients    map[string]*webUIRelay
 	files      map[string]*webUIFileTransfer
+	browsers   map[string]context.CancelFunc
 	wg         sync.WaitGroup
 }
 
@@ -48,6 +49,7 @@ type webUIRelay struct {
 	input           chan json.RawMessage
 	mu              sync.Mutex
 	pending         map[string]string       // browser request ID -> method
+	contextClears   map[string]bool         // turn/start IDs carrying an explicit Codex context clear
 	requests        map[string]webUIRequest // native server request ID -> original request
 	commands        map[string]struct{}     // never replay a completed command on this connection
 	tools           webUITools
@@ -75,6 +77,9 @@ func newWebUIRelays(c *Connection, ctx context.Context, writes chan<- outbound) 
 
 func (p *webUIRelays) close() {
 	p.mu.Lock()
+	for _, cancel := range p.browsers {
+		cancel()
+	}
 	for _, client := range p.clients {
 		client.cancel()
 	}
@@ -102,6 +107,8 @@ func (p *webUIRelays) receive(frame protocol.WebUIFrame) {
 		return
 	}
 	switch frame.Action {
+	case "browser_open":
+		p.openBrowser(frame)
 	case "file_open":
 		p.openFile(frame)
 	case "open":
@@ -111,7 +118,7 @@ func (p *webUIRelays) receive(frame protocol.WebUIFrame) {
 			return
 		}
 		p.mu.Lock()
-		if p.clients[frame.ID] != nil || p.files[frame.ID] != nil || len(p.clients)+len(p.files) >= maxWebUIConnections {
+		if p.clients[frame.ID] != nil || p.files[frame.ID] != nil || p.browsers[frame.ID] != nil || len(p.clients)+len(p.files) >= maxWebUIConnections {
 			p.mu.Unlock()
 			p.fail(frame.ID, "Too many web UI connections or connection already open.")
 			return
@@ -136,6 +143,9 @@ func (p *webUIRelays) receive(frame protocol.WebUIFrame) {
 			}
 		}()
 	case "input", "close":
+		if p.closeBrowser(frame) {
+			return
+		}
 		if p.receiveFile(frame) {
 			return
 		}
@@ -362,12 +372,20 @@ func (r *webUIRelay) forwardInput(conn *websocket.Conn, data []byte) error {
 	if rpc.Method == "gateway/upload" {
 		return r.upload(rpc)
 	}
+	writeParent := r.ctx
 	if rpc.Method == "turn/start" {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
 		if err := r.startPromptAttempt(rpc.ID); err != nil {
 			return err
 		}
+		// Once dispatch starts, the worker owns the bounded write and response
+		// drain. Cancelling Write on viewer detach can close the shared socket
+		// after the runtime received the prompt but before it returns an error.
+		writeParent = r.pool.ctx
 	}
-	writeCtx, stop := context.WithTimeout(r.ctx, 10*time.Second)
+	writeCtx, stop := context.WithTimeout(writeParent, 10*time.Second)
 	err = conn.Write(writeCtx, websocket.MessageText, forward)
 	stop()
 	if err != nil {
@@ -511,6 +529,17 @@ func (r *webUIRelay) clientMessage(data []byte) ([]byte, error) {
 		}
 		r.observerReady = false
 		r.resumed = false
+	}
+	if rpc.Method == "turn/start" && r.pool != nil && r.pool.c != nil && r.pool.c.cfg.AgentKind != "claude" {
+		if extra := r.pool.c.browsers.CodexContext(r.runtime.ProfileID, r.session.ThreadID); len(extra) > 0 {
+			params["additionalContext"] = extra
+			if string(extra) == "{}" {
+				if r.contextClears == nil {
+					r.contextClears = make(map[string]bool)
+				}
+				r.contextClears[id] = true
+			}
+		}
 	}
 	rpc.Params = params
 	if rpc.Method == "thread/items/list" || rpc.Method == webUIConversationMethod || rpc.Method == webUIToolMethod {
@@ -717,6 +746,14 @@ func (r *webUIRelay) serverMessage(data []byte) ([]byte, error) {
 		}
 		method := r.pending[id]
 		if method == "turn/start" {
+			if r.contextClears[id] {
+				delete(r.contextClears, id)
+				var reply struct{ Turn struct{ ID, ThreadID string } }
+				if (len(rpc.Error) == 0 || string(rpc.Error) == "null") && json.Unmarshal(rpc.Result, &reply) == nil &&
+					reply.Turn.ID != "" && (reply.Turn.ThreadID == "" || reply.Turn.ThreadID == r.session.ThreadID) {
+					r.pool.c.browsers.CodexContextCleared(r.runtime.ProfileID, r.session.ThreadID)
+				}
+			}
 			if err := r.finishPromptAttemptLocked(id, rpc.Error); err != nil {
 				return nil, err
 			}

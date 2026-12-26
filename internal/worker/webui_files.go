@@ -61,7 +61,7 @@ func (p *webUIRelays) cancelFile(id string) {
 
 func (p *webUIRelays) openFile(frame protocol.WebUIFrame) {
 	p.mu.Lock()
-	if p.clients[frame.ID] != nil || p.files[frame.ID] != nil || len(p.files) >= maxWebUIFileTransfers || len(p.clients)+len(p.files) >= maxWebUIConnections {
+	if p.clients[frame.ID] != nil || p.files[frame.ID] != nil || p.browsers[frame.ID] != nil || len(p.files) >= maxWebUIFileTransfers || len(p.clients)+len(p.files) >= maxWebUIConnections {
 		p.mu.Unlock()
 		p.failFile(frame.ID, "Too many file downloads or connection already open.")
 		return

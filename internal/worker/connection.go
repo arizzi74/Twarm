@@ -21,6 +21,7 @@ import (
 
 	"github.com/iaia/telegramgw/internal/buildinfo"
 	"github.com/iaia/telegramgw/internal/config"
+	"github.com/iaia/telegramgw/internal/interactive"
 	"github.com/iaia/telegramgw/internal/protocol"
 	"github.com/iaia/telegramgw/internal/workerupdate"
 )
@@ -34,6 +35,8 @@ const (
 // Connection owns only the Worker-to-Gateway transport. It neither starts nor
 // stops local Codex runtimes; connection loss leaves runtime supervision alone.
 type Connection struct {
+	browsers        *interactive.Manager
+	browserCommand  func(interactive.Target, protocol.BrowserRequest) protocol.BrowserStatus
 	connected       atomic.Bool
 	cfg             config.WorkerConfig
 	store           *Store
@@ -159,7 +162,7 @@ func (c *Connection) connect(ctx context.Context) error {
 		return fmt.Errorf("load local event watermark: %w", err)
 	}
 	hostname, _ := os.Hostname()
-	hello := protocol.Hello{WorkerID: c.cfg.WorkerID, WorkerName: c.cfg.Name, Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, WorkerVersion: buildinfo.Version, ProtocolMin: protocol.Version, ProtocolMax: protocol.Version, LastAckedEventSeq: lastAcked, SupportsWebUI: true, SupportsWebUIFiles: true, SupportsWebUIUploads: true, SupportsImageInput: true, SupportsFileInput: true, MaxFileBytes: protocol.MaxFileBytes, SupportsSessionWorkspaces: true, SupportsWebUISessionCreation: true, SupportsSessionDeletion: true, SupportsSessionEditing: true, SupportsSessionArchives: c.cfg.AgentKind != "claude", SupportsConversationHistory: true, SupportsWorkerUpdate: c.updateManager != "", SupportsWorkerRuntimeSettings: c.cfg.AgentKind == "claude", SupportsCodexSessionDefaults: c.cfg.AgentKind != "claude", AgentKind: c.cfg.AgentKind, Runtimes: c.snapshot()}
+	hello := protocol.Hello{WorkerID: c.cfg.WorkerID, WorkerName: c.cfg.Name, Hostname: hostname, OS: runtime.GOOS, Arch: runtime.GOARCH, WorkerVersion: buildinfo.Version, ProtocolMin: protocol.Version, ProtocolMax: protocol.Version, LastAckedEventSeq: lastAcked, SupportsWebUI: true, SupportsWebUIFiles: true, SupportsInteractiveBrowser: c.browsers != nil && runtime.GOOS == "linux", SupportsWebUIUploads: true, SupportsImageInput: true, SupportsFileInput: true, MaxFileBytes: protocol.MaxFileBytes, SupportsSessionWorkspaces: true, SupportsWebUISessionCreation: true, SupportsSessionDeletion: true, SupportsSessionEditing: true, SupportsSessionArchives: c.cfg.AgentKind != "claude", SupportsConversationHistory: true, SupportsWorkerUpdate: c.updateManager != "", SupportsWorkerRuntimeSettings: c.cfg.AgentKind == "claude", SupportsCodexSessionDefaults: c.cfg.AgentKind != "claude", AgentKind: c.cfg.AgentKind, Runtimes: c.snapshot()}
 	handshakeCtx, stopHandshake := context.WithTimeout(connectionCtx, 10*time.Second)
 	if err := c.sendRedactedEnvelope(handshakeCtx, writes, "hello", hello); err != nil {
 		stopHandshake()
@@ -182,6 +185,9 @@ func (c *Connection) connect(ctx context.Context) error {
 	}
 	if err := c.acceptGatewayWatermark(helloAck.ResumeFromEventSeq); err != nil {
 		return err
+	}
+	if c.browsers != nil && helloAck.BrowserLimit > 0 {
+		c.browsers.SetLimit(helloAck.BrowserLimit)
 	}
 	c.connected.Store(true)
 	defer c.connected.Store(false)
@@ -206,7 +212,7 @@ func (c *Connection) connect(ctx context.Context) error {
 		case err := <-readErr:
 			return err
 		case <-heartbeat.C:
-			if err := c.sendRedactedEnvelope(connectionCtx, writes, "heartbeat", protocol.Heartbeat{WorkerID: c.cfg.WorkerID, UptimeSeconds: int64(time.Since(c.startedAt).Seconds()), SupportsWebUI: true, SupportsWebUIFiles: true, SupportsWebUIUploads: true, SupportsImageInput: true, SupportsFileInput: true, MaxFileBytes: protocol.MaxFileBytes, SupportsSessionWorkspaces: true, SupportsWebUISessionCreation: true, SupportsSessionDeletion: true, SupportsSessionEditing: true, SupportsSessionArchives: c.cfg.AgentKind != "claude", SupportsConversationHistory: true, SupportsWorkerUpdate: c.updateManager != "", SupportsWorkerRuntimeSettings: c.cfg.AgentKind == "claude", SupportsCodexSessionDefaults: c.cfg.AgentKind != "claude", AgentKind: c.cfg.AgentKind, Runtimes: c.snapshot()}); err != nil {
+			if err := c.sendRedactedEnvelope(connectionCtx, writes, "heartbeat", protocol.Heartbeat{WorkerID: c.cfg.WorkerID, UptimeSeconds: int64(time.Since(c.startedAt).Seconds()), SupportsWebUI: true, SupportsWebUIFiles: true, SupportsInteractiveBrowser: c.browsers != nil && runtime.GOOS == "linux", SupportsWebUIUploads: true, SupportsImageInput: true, SupportsFileInput: true, MaxFileBytes: protocol.MaxFileBytes, SupportsSessionWorkspaces: true, SupportsWebUISessionCreation: true, SupportsSessionDeletion: true, SupportsSessionEditing: true, SupportsSessionArchives: c.cfg.AgentKind != "claude", SupportsConversationHistory: true, SupportsWorkerUpdate: c.updateManager != "", SupportsWorkerRuntimeSettings: c.cfg.AgentKind == "claude", SupportsCodexSessionDefaults: c.cfg.AgentKind != "claude", AgentKind: c.cfg.AgentKind, Runtimes: c.snapshot()}); err != nil {
 				return err
 			}
 		case <-poll.C:
@@ -226,6 +232,12 @@ func (c *Connection) readLoop(ctx context.Context, conn *websocket.Conn, writes 
 			return err
 		}
 		switch e.Type {
+		case "worker_browser_limit":
+			change, err := protocol.Payload[protocol.WorkerBrowserLimit](e)
+			if err != nil || change.WorkerID != c.cfg.WorkerID || change.Limit < 1 || change.Limit > 8 || c.browsers == nil {
+				return errors.New("worker connection: invalid browser limit")
+			}
+			c.browsers.SetLimit(change.Limit)
 		case "worker_runtime_settings_request":
 			request, err := protocol.Payload[protocol.WorkerRuntimeSettingsRequest](e)
 			if err != nil || request.Validate() != nil || request.WorkerID != c.cfg.WorkerID {

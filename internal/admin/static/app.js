@@ -42,6 +42,7 @@ let enrollmentTimer = null;
 let workerRuntimeTarget = null;
 let workerRuntimeSequence = 0;
 let workerRuntimeBusy = false;
+let workerBrowserTarget = null;
 // Telegram tokens stay in the submitted request's lifetime, never in storage.
 let telegramBots = null;
 let telegramLoadingEpoch = null;
@@ -214,6 +215,7 @@ function lockConsole(reason) {
   webUsers.reset();
   closeWorkerEnrollment();
   closeWorkerRuntimeSettings();
+  closeWorkerBrowser();
   resetTelegramBots();
   passwordSettings = null;
   renderPasswordSettings();
@@ -1000,6 +1002,7 @@ function renderWorkers(workers) {
     if (worker.Enabled !== false) {
       const provider = worker.AgentKind || 'codex';
       if (worker.SupportsWorkerRuntimeSettings && ['claude', 'codex'].includes(provider)) actions.append(button(provider === 'codex' ? 'Codex defaults' : 'Claude Code settings', 'secondary', () => openWorkerRuntimeSettings(worker)));
+      if (worker.supports_interactive_browser) actions.append(button('Interactive Browser', 'secondary', () => openWorkerBrowser(worker)));
       actions.append(button('Rotate token', 'secondary', async () => {
         const result = await sensitiveCall('/workers/' + encodeURIComponent(worker.ID) + '/rotate-token', { method: 'POST', body: '{}' });
         showToken(worker.ID, result.token);
@@ -1024,6 +1027,41 @@ function renderWorkers(workers) {
     $('worker-list').append(row);
   }
   if (!workers.length) $('worker-list').append(el('p', 'muted', 'No enrolled workers.'));
+}
+function closeWorkerBrowser() {
+  workerBrowserTarget = null;
+  $('worker-browser-target').textContent = '';
+  $('worker-browser-error').hidden = true;
+  $('worker-browser-save').disabled = $('worker-browser-limit').disabled = false;
+  $('worker-browser-dialog').close();
+}
+function openWorkerBrowser(worker) {
+  workerBrowserTarget = { id: worker.ID };
+  $('worker-browser-target').textContent = worker.Name || worker.ID;
+  $('worker-browser-limit').value = String(worker.BrowserLimit || 2);
+  $('worker-browser-dialog').showModal();
+}
+async function saveWorkerBrowser(event) {
+  event.preventDefault();
+  const target = workerBrowserTarget;
+  if (!target || $('worker-browser-save').disabled) return;
+  const current = () => workerBrowserTarget === target && authenticated;
+  const limit = Number($('worker-browser-limit').value);
+  $('worker-browser-save').disabled = $('worker-browser-limit').disabled = true;
+  $('worker-browser-error').hidden = true;
+  try {
+    await sensitiveCall('/workers/' + encodeURIComponent(target.id) + '/browser-limit',
+      { method: 'PUT', body: JSON.stringify({ limit }) }, current);
+    if (!current()) return;
+    closeWorkerBrowser();
+    await load(false);
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) return sessionAuth.expire('expired');
+    $('worker-browser-error').textContent = 'Could not confirm the browser limit. Refresh the dashboard before trying again.';
+    $('worker-browser-error').hidden = false;
+    $('worker-browser-save').disabled = $('worker-browser-limit').disabled = false;
+  }
 }
 function closeWorkerRuntimeSettings() {
   workerRuntimeSequence++;
@@ -1731,6 +1769,10 @@ $('invitation-accept').addEventListener('click', async () => {
 $('enroll').addEventListener('click', () => enroll($('bootstrap-token').value).catch(error => msg(error.message)));
 $('add-passkey').addEventListener('click', () => perform(async () => { await enroll(); await load(); }));
 $('worker-runtime-close').addEventListener('click', closeWorkerRuntimeSettings);
+$('worker-browser-close').addEventListener('click', closeWorkerBrowser);
+$('worker-browser-dialog').addEventListener('cancel', event => { event.preventDefault(); closeWorkerBrowser(); });
+$('worker-browser-form').addEventListener('submit', saveWorkerBrowser);
+window.addEventListener('pagehide', closeWorkerBrowser);
 $('worker-runtime-dialog').addEventListener('cancel', event => { event.preventDefault(); closeWorkerRuntimeSettings(); });
 $('worker-runtime-form').addEventListener('submit', saveWorkerRuntimeSettings);
 $('worker-runtime-clear').addEventListener('change', updateWorkerRuntimeControls);
@@ -1801,7 +1843,7 @@ sessionAuth = window.CodexSessionAuth.create({
   onBeforeRotate: () => {
     authEpoch++; rotationPending = true;
     $('console').inert = true; $('logout').disabled = true;
-    $('user-dialog').inert = true; $('worker-enrollment').inert = true; $('worker-runtime-dialog').inert = true;
+    $('user-dialog').inert = true; $('worker-enrollment').inert = true; $('worker-runtime-dialog').inert = true; $('worker-browser-dialog').inert = true;
     $('bot-token-dialog').inert = true; $('bot-create-dialog').inert = true; $('bot-remove-dialog').inert = true; $('bot-request-dialog').inert = true;
   },
   onAuthenticated: async session => {
@@ -1822,7 +1864,7 @@ sessionAuth = window.CodexSessionAuth.create({
       return;
     }
     rotationPending = false; $('console').inert = false; $('logout').disabled = false;
-    $('user-dialog').inert = false; $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false;
+    $('user-dialog').inert = false; $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false; $('worker-browser-dialog').inert = false;
     $('bot-token-dialog').inert = false; $('bot-create-dialog').inert = false; $('bot-remove-dialog').inert = false; $('bot-request-dialog').inert = false;
     loginTrust.reset(); currentDeviceTrust.reset(session.device_name || '');
     authEpoch++; authenticated = true; renderCurrentDevice(session); await load();
@@ -1840,7 +1882,7 @@ sessionAuth = window.CodexSessionAuth.create({
         if (value) return load();
       }).catch(showError).finally(() => {
         rotationPending = false; $('console').inert = false; $('logout').disabled = false;
-        $('user-dialog').inert = false; $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false;
+        $('user-dialog').inert = false; $('worker-enrollment').inert = false; $('worker-runtime-dialog').inert = false; $('worker-browser-dialog').inert = false;
         $('bot-token-dialog').inert = false; $('bot-create-dialog').inert = false; $('bot-remove-dialog').inert = false; $('bot-request-dialog').inert = false;
       });
     }

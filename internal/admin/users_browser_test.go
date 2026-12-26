@@ -25,7 +25,8 @@ func TestWebUsersBrowser(t *testing.T) {
 	hello := protocol.Hello{
 		WorkerID: f.worker.String(), WorkerName: "Worker", OS: "linux", Arch: "arm64", ProtocolMin: 1, ProtocolMax: 1,
 		SupportsWebUISessionCreation: true, SupportsSessionWorkspaces: true, SupportsSessionArchives: true,
-		Runtimes: []protocol.Runtime{{ID: f.runtime.String(), WorkerID: f.worker.String(), ProfileID: "main", Name: "Runtime", State: "running", Generation: 1}},
+		SupportsInteractiveBrowser: true,
+		Runtimes:                   []protocol.Runtime{{ID: f.runtime.String(), WorkerID: f.worker.String(), ProfileID: "main", Name: "Runtime", State: "running", Generation: 1}},
 	}
 	if _, err := f.store.RegisterConnection(t.Context(), "private-selector-worker-token", uuid.New(), hello); err != nil {
 		t.Fatal(err)

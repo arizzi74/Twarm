@@ -2,7 +2,6 @@ package claudeadapter
 
 import (
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 	"unicode"
@@ -87,15 +86,10 @@ func (s *server) skillRPC(peer *peer, msg rpcMessage, params params) {
 		rpcError(peer, msg.ID, -32602, "Invalid skill name or arguments. Use /skill to list available skills")
 		return
 	}
-	p := s.runners[t.ID]
-	if p == nil {
-		var err error
-		p, err = s.startProcess(t)
-		if err != nil {
-			rpcError(peer, msg.ID, -32602, err.Error())
-			return
-		}
-		s.runners[t.ID] = p
+	p, err := s.controlProcess(t)
+	if err != nil {
+		rpcError(peer, msg.ID, -32602, err.Error())
+		return
 	}
 	s.wg.Add(1)
 	go func() {
@@ -166,9 +160,8 @@ func (s *server) skillRPC(peer *peer, msg rpcMessage, params params) {
 			rpcError(peer, msg.ID, -32602, err.Error())
 			return
 		}
+		proc.lifecycle.skillName = params.Name
 		rpcResult(peer, msg.ID, map[string]any{"turn": map[string]any{"id": turn.ID, "threadId": t.ID, "status": "inProgress"}})
 		s.admitTurn(t, turn, proc, userItem, content)
 	}()
 }
-
-var errQueuedSkillUnavailable = errors.New("The queued skill is no longer available. Nothing was sent to Claude")

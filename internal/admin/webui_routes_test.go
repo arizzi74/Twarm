@@ -46,6 +46,9 @@ func TestComposedGatewayBrowserRoutes(t *testing.T) {
 		{method: "GET", path: "/tgw/webui/static/webui-format.js", marker: "CodexFormat", status: http.StatusOK, securityHeaders: true},
 		{method: "GET", path: "/tgw/webui/static/webui-notifications.js", marker: "/tgw/api/v1/webui/push", status: http.StatusOK, securityHeaders: true},
 		{method: "GET", path: "/tgw/webui/static/webui-live-voice.js", marker: "TwarmLiveVoice", status: http.StatusOK, securityHeaders: true},
+		{method: "GET", path: "/tgw/webui/static/webui-browser.js", marker: "TwarmBrowser", status: http.StatusOK, securityHeaders: true},
+		{method: "GET", path: "/tgw/webui/static/webui-novnc.js", marker: "noVNC", status: http.StatusOK, securityHeaders: true},
+		{method: "GET", path: "/tgw/webui/static/webui-novnc-LICENSE.txt", marker: "MPL-2.0", status: http.StatusOK, securityHeaders: true},
 		{method: "GET", path: "/tgw/webui/static/webui-subagents.js", marker: "TwarmSubagents", status: http.StatusOK, securityHeaders: true},
 		{method: "GET", path: "/tgw/api/v1/webui/live-voice/settings", status: http.StatusUnauthorized, securityHeaders: true},
 		{method: "POST", path: "/tgw/api/v1/webui/live-voice/settings", status: http.StatusForbidden, securityHeaders: true},
@@ -92,7 +95,7 @@ func TestWebUIPageVersionsEveryEmbeddedAsset(t *testing.T) {
 	w := httptest.NewRecorder()
 	console.ServeHTTP(w, httptest.NewRequest("GET", "/tgw/webui/", nil))
 	links := regexp.MustCompile(`/tgw/(?:webui|admin)/static/[^"?]+\?v=([0-9a-f]{20})`).FindAllStringSubmatch(w.Body.String(), -1)
-	if w.Code != 200 || len(links) != 13 {
+	if w.Code != 200 || len(links) != 15 {
 		t.Fatalf("versioned assets: status=%d links=%v", w.Code, links)
 	}
 	for _, link := range links {

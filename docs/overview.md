@@ -517,11 +517,12 @@ go test -race ./... -timeout=1800s
 TWARM_BROWSER_TEST=1 go test -count=1 -run '^TestWebUsersBrowser$' ./internal/admin
 make lint
 make build
-make release VERSION=0.8.0
+make release VERSION=0.9.0
 ```
 
-Multi-user support starts at `v0.8.0`. Use successive patch releases on the
-`0.8.x` line and keep the default in `internal/buildinfo/version.go` in sync
+Multi-user support starts at `v0.8.0`. Interactive Browser starts at
+`v0.9.0`. Use successive patch releases on the `0.9.x` line and keep the
+default in `internal/buildinfo/version.go` in sync
 with each release tag. The gateway and both workers share that version.
 
 `bin/` contains local executables. `dist/` contains stripped `CGO_ENABLED=0`

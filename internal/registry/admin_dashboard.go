@@ -27,6 +27,8 @@ type AdminWorker struct {
 	SupportsSessionArchives       bool
 	SupportsSessionDeletion       bool
 	SupportsWorkerRuntimeSettings bool
+	SupportsInteractiveBrowser    bool `json:"supports_interactive_browser"`
+	BrowserLimit                  int
 	ConnectionID                  *uuid.UUID
 	ConnectedAt                   *time.Time
 	LastSeenAt                    *time.Time
@@ -125,7 +127,8 @@ func (s *Store) adminWorkerSnapshot(ctx context.Context) ([]AdminWorker, error) 
         COALESCE(json_extract(heartbeat_metadata,'$.supports_worker_runtime_settings')=1,FALSE)
           OR COALESCE(json_extract(heartbeat_metadata,'$.supports_codex_session_defaults')=1,FALSE),
         COALESCE(json_extract(heartbeat_metadata,'$.supports_session_deletion')=1 OR worker_version IN ('0.5.19','v0.5.19'),FALSE),
-        CASE WHEN json_extract(heartbeat_metadata,'$.agent_kind')='claude' THEN 'claude' ELSE 'codex' END
+        CASE WHEN json_extract(heartbeat_metadata,'$.agent_kind')='claude' THEN 'claude' ELSE 'codex' END,
+        COALESCE(json_extract(heartbeat_metadata,'$.supports_interactive_browser')=1,FALSE),browser_limit
         FROM workers ORDER BY name, worker_id`)
 	if err != nil {
 		return nil, fmt.Errorf("registry: list admin workers: %w", err)
@@ -136,7 +139,9 @@ func (s *Store) adminWorkerSnapshot(ctx context.Context) ([]AdminWorker, error) 
 		var w AdminWorker
 		if err := rows.Scan(&w.ID, &w.Name, &w.Hostname, &w.OS, &w.Arch, &w.Version,
 			&w.Enabled, &w.Connectivity, &w.ConnectionID, &w.ConnectedAt, &w.LastSeenAt,
-			&w.CreatedAt, &w.UpdatedAt, &w.SupportsSessionWorkspaces, &w.SupportsWebUISessionCreation, &w.SupportsSessionEditing, &w.SupportsSessionArchives, &w.SupportsWorkerRuntimeSettings, &w.SupportsSessionDeletion, &w.AgentKind); err != nil {
+			&w.CreatedAt, &w.UpdatedAt, &w.SupportsSessionWorkspaces, &w.SupportsWebUISessionCreation, &w.SupportsSessionEditing,
+			&w.SupportsSessionArchives, &w.SupportsWorkerRuntimeSettings, &w.SupportsSessionDeletion, &w.AgentKind,
+			&w.SupportsInteractiveBrowser, &w.BrowserLimit); err != nil {
 			return nil, fmt.Errorf("registry: scan admin worker: %w", err)
 		}
 		result = append(result, w)

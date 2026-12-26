@@ -60,6 +60,7 @@ type peer struct {
 	supportsConversationHistory   bool
 	supportsWebUI                 bool
 	supportsWebUIFiles            bool
+	supportsInteractiveBrowser    bool
 	supportsWebUIUploads          bool
 	conn                          *websocket.Conn
 	ctx                           context.Context
@@ -102,6 +103,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// A screen uses a separate connection so large framebuffer updates never
+	// compete with worker events or register a new primary connection.
+	if id := r.Header.Get(protocol.BrowserChannelHeader); id != "" {
+		h.serveBrowserChannel(w, r, worker.ID, id)
+		return
+	}
 	// A verified token bypasses anonymous failure budgets, including when
 	// workers share a NAT address or an older proxy omits the client header.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
@@ -126,7 +133,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	connectionID := uuid.New()
 	registerCtx, registerCancel := context.WithTimeout(ctx, 10*time.Second)
-	_, err = h.store.RegisterConnection(registerCtx, token, connectionID, hello)
+	registered, err := h.store.RegisterConnection(registerCtx, token, connectionID, hello)
 	registerCancel()
 	token = ""
 	if err != nil {
@@ -150,6 +157,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		supportsConversationHistory:   hello.SupportsConversationHistory,
 		supportsWebUI:                 hello.SupportsWebUI,
 		supportsWebUIFiles:            hello.SupportsWebUIFiles,
+		supportsInteractiveBrowser:    hello.SupportsInteractiveBrowser && hello.OS == "linux",
 		supportsWebUIUploads:          hello.SupportsWebUIUploads,
 		conn:                          conn, ctx: ctx, cancel: cancel, writes: make(chan writeRequest, 128)}
 	h.mu.Lock()
@@ -178,7 +186,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil || watermark < 0 {
 		return
 	}
-	if err = p.send(ctx, "hello_ack", protocol.HelloAck{ConnectionID: connectionID.String(), HeartbeatIntervalSeconds: max(1, int(h.heartbeat/time.Second)), ResumeFromEventSeq: uint64(watermark)}); err != nil {
+	if err = p.send(ctx, "hello_ack", protocol.HelloAck{ConnectionID: connectionID.String(), BrowserLimit: registered.BrowserLimit, HeartbeatIntervalSeconds: max(1, int(h.heartbeat/time.Second)), ResumeFromEventSeq: uint64(watermark)}); err != nil {
 		return
 	}
 	h.log.Info("worker connected", "worker_id", worker.ID, "connection_id", connectionID)

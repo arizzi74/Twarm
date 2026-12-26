@@ -794,6 +794,44 @@ and SQLite backup. Once new
 service startup has been attempted, failures retain the new files for inspection
 so later writes cannot be lost through an automatic rollback.
 
+## Optional Interactive Browser
+
+Codex and Claude Code keep managing their own browsers by default. On Linux
+amd64 and arm64, selecting **Interactive Browser** checks that worker’s tools.
+An administrator can choose **Install and start** if any are missing. Ordinary
+worker setup does not download the optional browser.
+
+The worker never prompts remotely for sudo. A restricted service or a host
+without noninteractive sudo may need local setup. After updating the worker
+to v0.9.0 or later, open a terminal on that host (inside its container when
+applicable). Run the **installed** command as the non-root worker user.
+
+```sh
+twarm setup browser
+```
+
+Debian and Ubuntu setup uses apt for missing TigerVNC, X11 keyboard support,
+fonts and Chromium libraries. Only the local command can prompt for sudo.
+For other distributions, install those system dependencies separately.
+Containers need a persistent worker home, an image with the system packages
+and support for the Chromium sandbox. Keep the sandbox enabled.
+
+Setup uses compatible system Node.js 20+ and Chromium installations when
+available. A Snap launcher cannot access the private display. Setup verifies
+pinned downloads for Playwright MCP and any private
+Node.js or Chrome for Testing fallback in `~/.local/share/twarm/browser`.
+Allow HTTPS to `registry.npmjs.org`, `nodejs.org` and
+`storage.googleapis.com` for these downloads. Workers running under the same
+Linux account can reuse the installed tools. Retry Interactive Browser in the
+original session after setup. No worker restart is needed.
+
+Twarm’s signed updates include the dependency versions and checksums. Releases
+with unchanged pins reuse the same private bundle. A changed pin prompts for
+installation again on first use. Setup verifies the new bundle before activating
+it and leaves prior versions available for rollback. System packages continue
+to receive updates through the distribution. macOS workers retain agent-managed
+browsing.
+
 ## Optional local voice transcription
 
 After installing or updating the gateway, run:
