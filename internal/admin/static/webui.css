@@ -331,7 +331,7 @@
 #browser-hide{font-size:1.55rem}
 .browser-body{position:relative;display:grid;grid-template: minmax(0,1fr) / minmax(0,1fr);flex:1;min-height:0;background:var(--bg)}
 #browser-info,#browser-display{grid-area:1/1}
-#browser-display{min-height:0;min-width:0;overflow:hidden}
+#browser-display{min-height:0;min-width:0;overflow:hidden;overflow:clip;position:relative}
 #browser-display,#browser-display *{touch-action:none}
 #browser-display:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
 #browser-info{padding:clamp(12px,4vw,36px);align-self:center;justify-self:center;max-width:38em;max-height:100%;width:100%;overflow:auto;line-height:1.55}
@@ -404,4 +404,4 @@
   #browser-summary{margin:0}
 }
 .ios-home-screen #shell.browser-wide #browser-dock{top:calc(env(safe-area-inset-top,0px) + 20px)}
-#browser-display .browser-canvas{width:100%;height:100%}
+#browser-display .browser-canvas{position:absolute;left:0;top:0;width:100%;height:100%}

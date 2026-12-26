@@ -363,7 +363,7 @@ enter `/browser` in the Web UI.
 3. Use **Take control** whenever you want to handle a step yourself. Once
    **You have control** appears, the agent cannot use this browser until you
    release it. Only one person can control it at a time. On phones, use the
-   keyboard button for typing and **1:1** and **Pan** for small targets.
+   keyboard button for typing.
 4. Choose **Return to agent** to give the agent the same page. If it has
    already ended its turn, send a follow-up such as “Continue”. Returning
    control does not submit a prompt.
@@ -372,6 +372,13 @@ enter `/browser` in the Web UI.
    **Stop** and its confirmation, or `/browser default`, close this session’s
    browser and discard the temporary profile. The usual agent-managed behavior
    resumes on the next prompt.
+
+On a phone or tablet, spread two fingers to zoom in and pinch them together
+to zoom out. This works while watching and while in control. Drag with one
+finger to pan the enlarged view. You can still tap a button while zoomed in.
+Turn **Pan** off to drag items on the remote page. **Fit** restores the whole
+screen and **1:1** shows the original size. Zoom stays on your device, so the
+agent and other viewers keep their own view.
 
 For sign-ins, tell the agent which site, account and credential source it may
 use. Twarm instructs Codex and Claude Code to reuse a matching sign-in or

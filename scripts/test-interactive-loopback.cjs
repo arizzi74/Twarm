@@ -2,6 +2,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const {pinch} = require('./test-browser-touch.cjs');
 const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const engine = process.env.WEBUI_BROWSER || 'chromium';
 
@@ -9,7 +10,7 @@ async function run() {
   const [origin, auth, first, second] = JSON.parse(fs.readFileSync(0, 'utf8'));
   assert.match(origin, /^https:\/\/localhost:\d+$/);
   const browser = await playwright[engine].launch({headless: true});
-  const mobile = engine === 'webkit';
+  const mobile = engine === 'webkit' || process.env.TWARM_TEST_TOUCH === '1';
   try {
     const context = await browser.newContext({
       ignoreHTTPSErrors: true, hasTouch: mobile,
@@ -47,14 +48,25 @@ async function run() {
     const b = await open(second);
     assert.doesNotMatch(await agent(second), /Click to verify/);
     await a.bringToFront();
+    const canvas = a.locator('#browser-display canvas').first();
+    const waitForZoom = () => a.waitForFunction(() => {
+      const c = document.querySelector('#browser-display canvas');
+      return c && Math.abs(c.getBoundingClientRect().width - 412 * 2.5) < 3;
+    });
+    if (mobile) {
+      await a.waitForFunction(() => document.querySelector('#browser-display canvas')?.clientWidth === 412);
+      const preview = await canvas.boundingBox();
+      await pinch(a, preview.x + 98, preview.y + preview.height / 2, 60, 150);
+      await waitForZoom();
+    }
     await a.click('#browser-control');
     await a.getByText('You have control', {exact: true}).waitFor();
+    if (mobile) await waitForZoom();
     assert.match(await agent(first, 409), /user has browser control/i);
     assert.doesNotMatch(await agent(second), /Click to verify/);
 
     // Wait for the worker page to be drawn by noVNC, then use real pointer
     // input on that canvas. No interaction with Chromium's remote DOM.
-    const canvas = a.locator('#browser-display canvas').first();
     await a.waitForFunction(() => {
       const c = document.querySelector('#browser-display canvas');
       if (!c?.width) return false;

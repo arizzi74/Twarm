@@ -4,6 +4,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const {pinch, touchSequence} = require('./test-browser-touch.cjs');
 const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/admin/static');
 const origin = 'https://webui.test';
@@ -231,6 +232,68 @@ async function checkShortcuts(page, mobile, shot) {
   assert.equal(await page.evaluate(()=>device.transfers.length),4);
 }
 
+async function checkZoom(page, controlling, shot) {
+  const canvas = page.locator('#browser-display canvas');
+  const box = () => canvas.boundingBox();
+  const waitWidth = width => page.waitForFunction(w =>
+    Math.abs(document.querySelector('#browser-display canvas').getBoundingClientRect().width - w) < 3, width);
+  const events = () => page.evaluate(() => trace.sockets.at(-1).messages.filter(m => [4,5].includes(m[0])));
+  const initial = await box();
+  const x = initial.x + initial.width * .38, y = initial.y + initial.height / 2;
+  const before = await events();
+  await pinch(page, x, y, 80, 200);
+  await waitWidth(initial.width * 2.5);
+  const enlarged = await box();
+  assert.ok(Math.abs((x-enlarged.x) / enlarged.width - .38) < .01, 'pinch lost the point between the fingers');
+  assert.equal(await page.textContent('#browser-zoom'), 'Fit');
+  assert.equal(await page.isVisible('#browser-pan'), controlling);
+  assert.equal(await page.evaluate(() => visualViewport.scale), 1);
+  await shot(controlling ? 'mobile-zoom-control' : 'mobile-zoom-view');
+  await touchSequence(page, [[[x,y]], [[x-30,y]], [[x-85,y]]]);
+  const moved = await box();
+  assert.ok(Math.abs(moved.x - enlarged.x + 85) < 3, 'drag did not pan locally');
+  assert.deepEqual(await events(), before, 'local gestures reached the worker');
+  if (controlling) {
+    await page.touchscreen.tap(x,y);
+    await page.waitForFunction(() => trace.sockets.at(-1).messages.some(m => m[0]===5 && (m[1]&1)));
+    const tap = (await events()).find(m => m[0]===5 && (m[1]&1));
+    assert.ok(Math.abs(tap[2]*256 + tap[3] - (x-moved.x)*1280/moved.width) < 4, 'wrong zoomed tap X');
+    assert.ok(Math.abs(tap[4]*256 + tap[5] - (y-moved.y)*800/moved.height) < 4, 'wrong zoomed tap Y');
+    await page.tap('#browser-pan');
+    assert.equal(await page.getAttribute('#browser-pan','aria-pressed'),'false');
+    const n = (await events()).length;
+    await touchSequence(page, [[[x,y]], [[x+35,y]], [[x+80,y]]]);
+    assert.ok((await events()).slice(n).some(m => m[0]===5 && (m[1]&1)), 'Pan off prevented remote dragging');
+    assert.ok(Math.abs((await box()).x - moved.x) < 2, 'Pan off moved the local view');
+  }
+  const after = await events();
+  await pinch(page, x, y, 200, 50);
+  await waitWidth(initial.width);
+  assert.equal(await page.textContent('#browser-zoom'), '1:1');
+  assert.deepEqual(await events(), after, 'zoom out sent remote input');
+  await page.tap('#browser-zoom');
+  await waitWidth(1280);
+  await pinch(page, x, y, 160, 100, true);
+  await waitWidth(800);
+  await page.tap('#browser-zoom');
+  await waitWidth(initial.width);
+  assert.deepEqual(await events(), after, 'cancelled pinch sent remote input');
+  if (!controlling) {
+    await pinch(page, x, y, 30, 240);
+    await waitWidth(initial.width * 6);
+    await page.setViewportSize({width:844,height:390});
+    await page.waitForFunction(() => {
+      const panel = document.querySelector('#browser-display').getBoundingClientRect();
+      const frame = document.querySelector('#browser-display canvas').getBoundingClientRect();
+      return panel.width > panel.height && Math.abs(frame.height - panel.height * 6) < 3 &&
+        frame.x <= panel.x && frame.right >= panel.right;
+    });
+    await page.tap('#browser-zoom');
+    await page.setViewportSize({width:390,height:844});
+    await waitWidth(initial.width);
+  }
+}
+
 async function check(browser, mobile) {
   const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1400,height:840},hasTouch:mobile,colorScheme:'dark'});
   if (!mobile) await page.clock.install();
@@ -293,6 +356,7 @@ async function check(browser, mobile) {
     await frame();
     assert.equal(effects.library,1);
     await shot(mobile?'mobile-view':'view');
+    if (mobile) await checkZoom(page, false, shot);
     assert.equal(await page.isVisible('#browser-shortcuts'),false);
     assert.equal(await page.evaluate(()=>trace.sockets.at(-1).mode),'view');
     assert.deepEqual(await page.evaluate(()=>trace.sockets.at(-1).messages.find(m=>m[0]===0)),
@@ -324,6 +388,7 @@ async function check(browser, mobile) {
     await page.getByText('You have control').waitFor();
     await frame();
     await shot(mobile?'mobile-control':'control');
+    if (mobile) await checkZoom(page, true, shot);
     if (mobile) await page.tap('#browser-display canvas');
     else await page.locator('#browser-display canvas').click();
     await page.waitForFunction(()=>trace.sockets.at(-1).messages.some(m=>m[0]===5 && (m[1]&1)));
@@ -438,6 +503,6 @@ async function checkPermissions(browser) {
     await check(browser,false);
     await check(browser,true);
     await checkPermissions(browser);
-    console.log('Interactive browser passed · opt-in, installation, reauthentication, queue, real noVNC rendering, control, shortcuts, clipboard, mobile, session isolation and permissions.');
+    console.log('Interactive browser passed · opt-in, installation, reauthentication, queue, real noVNC rendering, control, shortcuts, clipboard, mobile pinch zoom, session isolation and permissions.');
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

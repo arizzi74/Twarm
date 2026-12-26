@@ -5,6 +5,108 @@
   const el = key => $('browser-' + key);
   const states = ['default', 'installing', 'starting', 'waiting', 'running', 'error', 'unsupported'];
 
+  // Size the noVNC host so its own scaling maps taps back to framebuffer
+  // coordinates. Only the local viewer moves.
+  function touchViewport(display, host, client, view, changed) {
+    const listeners = new AbortController();
+    const options = {capture:true, passive:false, signal:listeners.signal};
+    const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+    const canPan = () => client.mode === 'view' || view.pan;
+    const limitZoom = (zoom, fit) => clamp(zoom, 1, Math.max(6, 1 / fit));
+    let start, local = false, remoteDrag = false;
+    function geometry() {
+      const box = display.getBoundingClientRect(), canvas = host.querySelector('canvas');
+      if (!box.width || !box.height || !canvas?.width || !canvas.height) return;
+      const fit = Math.min(box.width / canvas.width, box.height / canvas.height);
+      return {box, fit, w:canvas.width * fit, h:canvas.height * fit};
+    }
+    // Keep the point in the remote image under the moving midpoint. On an
+    // axis that still fits, center the image instead of panning into empty space.
+    function place(g, zoom, cx, cy) {
+      const wasFit = view.zoom === 1;
+      view.zoom = limitZoom(zoom, g.fit);
+      const w = g.w * view.zoom, h = g.h * view.zoom;
+      const dx = Math.max(0, (w - g.box.width) / 2);
+      const dy = Math.max(0, (h - g.box.height) / 2);
+      const x = clamp((.5 - cx) * w, -dx, dx), y = clamp((.5 - cy) * h, -dy, dy);
+      view.cx = .5 - x / w;
+      view.cy = .5 - y / h;
+      host.style.width = dx ? w + 'px' : '';
+      host.style.height = dy ? h + 'px' : '';
+      host.style.transform = dx || dy ? 'translate(' + (x - dx) + 'px,' + (y - dy) + 'px)' : '';
+      if (wasFit !== (view.zoom === 1)) {
+        view.pan = true;
+        changed();
+      }
+    }
+    const observer = new ResizeObserver(() => {
+      const g = geometry();
+      if (g && view.zoom > 1) place(g, view.zoom, view.cx, view.cy);
+    });
+    observer.observe(display);
+
+    function touch(event) {
+      const fingers = Array.from(event.touches).filter(t => display.contains(t.target));
+      if (event.type === 'touchstart' && fingers.length === event.changedTouches.length) {
+        local = remoteDrag = false;
+      }
+      if (event.type === 'touchcancel') local = !remoteDrag;
+      if (event.type === 'touchend' || event.type === 'touchcancel' || fingers.length > 2) {
+        start = null;
+        return;
+      }
+      if (!client.connected || remoteDrag || !fingers.length) return;
+      const [a, b = a] = fingers, pinch = fingers.length === 2;
+      if (!pinch && (view.zoom === 1 || !canPan())) return;
+      const g = geometry();
+      if (!g) return;
+      const x = (a.clientX + b.clientX) / 2 - g.box.left - g.box.width / 2;
+      const y = (a.clientY + b.clientY) / 2 - g.box.top - g.box.height / 2;
+      const distance = pinch ? Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) : 1;
+      if (event.type === 'touchstart') {
+        start = {x, y, distance, zoom:view.zoom, pinch,
+          ax:view.cx + x / (g.w * view.zoom), ay:view.cy + y / (g.h * view.zoom)};
+        return;
+      }
+      if (!start || start.pinch !== pinch) return;
+      // Leave taps and ordinary two-finger scrolling to noVNC.
+      const travel = Math.hypot(x - start.x, y - start.y);
+      if (!local && (pinch ? Math.abs(distance - start.distance) < Math.max(5, travel / 2) : travel < 5)) return;
+      local = true;
+      event.preventDefault();
+      const zoom = limitZoom(start.zoom * distance / start.distance, g.fit);
+      place(g, zoom, start.ax - x / (g.w * zoom), start.ay - y / (g.h * zoom));
+    }
+    for (const type of ['touchstart','touchmove','touchend','touchcancel']) {
+      display.addEventListener(type, touch, options);
+    }
+    // Let noVNC see the complete touch sequence for its timers and cleanup,
+    // but consume local gestures before it converts them into Ctrl+wheel,
+    // a drag or a tap. Never interrupt a button press already sent remotely.
+    function gesture(event) {
+      const kind = event.detail?.type;
+      if (!kind || local || kind === 'pinch') {
+        event.preventDefault();
+        event.stopPropagation();
+      } else if (kind === 'drag' || kind === 'twodrag' || kind === 'longpress') {
+        remoteDrag = event.type !== 'gestureend';
+      }
+    }
+    for (const type of ['gesturestart','gesturechange','gesturemove','gestureend']) {
+      display.addEventListener(type, gesture, options);
+    }
+    return {
+      get zoomed() { return view.zoom > 1; },
+      get pan() { return view.pan; },
+      togglePan() { view.pan = !view.pan; changed(); },
+      toggleZoom() {
+        const g = geometry();
+        if (g) place(g, view.zoom > 1 ? 1 : 1 / g.fit, .5, .5);
+      },
+      close() { listeners.abort(); observer.disconnect(); },
+    };
+  }
+
   window.TwarmBrowser = { create({ state, api, auth, title, expire, blurEditable }) {
     const trigger = $('show-browser'), shell = $('shell'), dock = el('dock'), display = el('display');
     const split = matchMedia('(min-width:1200px)');
@@ -25,6 +127,7 @@
       clearTimeout(retry); retry = null;
       const previous = screen;
       screen = null;
+      previous?.viewport?.close();
       clearTimeout(previous?.timer);
       resetShortcuts(previous);
       if (previous?.rfb && !previous.disconnected) previous.rfb.disconnect();
@@ -91,6 +194,10 @@
           if (!valid()) return;
           clearTimeout(client.timer);
           client.connected = true;
+          if (navigator.maxTouchPoints > 0 || matchMedia('(any-pointer:coarse)').matches) {
+            t.view ||= {zoom:1, cx:.5, cy:.5, pan:true};
+            client.viewport = touchViewport(display, host, client, t.view, render);
+          }
           retryCount = 0;
           render();
           if (mode === 'control') rfb.focus({ preventScroll: true });
@@ -115,9 +222,11 @@
       el('stop').hidden = busy || confirming || !controls() || !['starting', 'waiting', 'running'].includes(stage);
       el('stop').textContent = online ? 'Stop' : 'Cancel';
       el('zoom').hidden = !live;
-      el('zoom').textContent = screen?.rfb?.scaleViewport ? '1:1' : 'Fit';
-      el('zoom').title = screen?.rfb?.scaleViewport ? 'Actual size · drag to pan' : 'Fit to panel';
-      el('pan').hidden = !live || !control || screen?.rfb?.scaleViewport;
+      const zoomed = screen?.viewport?.zoomed ?? !screen?.rfb?.scaleViewport;
+      el('zoom').textContent = zoomed ? 'Fit' : '1:1';
+      el('zoom').title = zoomed ? 'Fit to panel' : screen?.viewport ? 'Actual size · pinch to zoom' : 'Actual size · drag to pan';
+      el('pan').hidden = !live || !control || !zoomed;
+      if (screen?.viewport) el('pan').setAttribute('aria-pressed', String(zoomed && screen.viewport.pan));
       el('shortcuts').hidden = !live || !control;
       el('control').hidden = !live || !controls();
       el('control').textContent = control ? 'Return to agent' : 'Take control';
@@ -219,7 +328,7 @@
         } else {
           status = data;
           if (status.state !== 'running' || screen?.mode === 'control' && !controls()) dropScreen();
-          if (status.state !== 'running') warning = '';
+          if (status.state !== 'running') { warning = ''; delete t.view; }
           if (mayWatch(t) && !screen) watch();
           if (action === 'stop' && status.state === 'default') hide();
         }
@@ -292,6 +401,7 @@
       trigger.setAttribute('aria-expanded', 'false');
       confirming = false; expanded = false; retryCount = 0; warning = '';
       dropScreen();
+      if (target) delete target.view;
       if (restore) { layout(); trigger.focus({preventScroll:true}); }
       schedule();
     }
@@ -374,6 +484,7 @@
     });
     el('zoom').addEventListener('click', () => {
       if (!screen?.connected) return;
+      if (screen.viewport) return screen.viewport.toggleZoom();
       const rfb = screen.rfb;
       rfb.scaleViewport = !rfb.scaleViewport;
       rfb.clipViewport = !rfb.scaleViewport;
@@ -383,6 +494,7 @@
     });
     el('pan').addEventListener('click', () => {
       if (!inControl()) return;
+      if (screen.viewport) return screen.viewport.togglePan();
       const rfb = screen.rfb;
       rfb.dragViewport = !rfb.dragViewport;
       el('pan').setAttribute('aria-pressed', String(rfb.dragViewport));
