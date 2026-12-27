@@ -61,8 +61,12 @@ func TestWebUIBrowserAuthenticationAndStepUp(t *testing.T) {
 
 // Use real HTTPS and WSS against the same isolated gateway and enrolled worker.
 func (f *webUIFileFixture) browserPost(token, action string) <-chan webUIFileHTTPResult {
+	return f.browserPostBody(token, browserBody(f.session.ID, action))
+}
+
+func (f *webUIFileFixture) browserPostBody(token, body string) <-chan webUIFileHTTPResult {
 	f.t.Helper()
-	r, err := http.NewRequestWithContext(f.ctx, "POST", passkeyTestOrigin+browserAPI, strings.NewReader(browserBody(f.session.ID, action)))
+	r, err := http.NewRequestWithContext(f.ctx, "POST", passkeyTestOrigin+browserAPI, strings.NewReader(body))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -149,6 +153,7 @@ func TestWebUIBrowserActionsAndGrants(t *testing.T) {
 	}{
 		{viewer, "status", false, false}, {controller, "start", false, true},
 		{controller, "stop", false, true}, {f.adminToken, "install", true, true},
+		{controller, "save_state", false, true}, {controller, "clear_state", false, true},
 	} {
 		pending := f.browserPost(tc.token, tc.action)
 		channel := f.browserOpen(id, tc.action, 5)
@@ -168,6 +173,22 @@ func TestWebUIBrowserActionsAndGrants(t *testing.T) {
 		}
 		f.expectClose(channel)
 	}
+	for _, action := range []string{"save_state", "clear_state"} {
+		requireHTTPStatus(t, f.response(f.browserPost(viewer, action)), 403)
+	}
+	options := protocol.BrowserOptions{Managed: true, Proxy: "socks5://127.0.0.1:1080"}
+	body, _ := json.Marshal(map[string]any{"session_id": id, "action": "configure", "options": options})
+	requireHTTPStatus(t, f.response(f.browserPostBody(viewer, string(body))), 403)
+	pendingSettings := f.browserPostBody(controller, string(body))
+	frame := f.frame()
+	request, err := protocol.DecodeBrowserRequest(frame.Data)
+	if err != nil || frame.SessionID != id || request.Action != "configure" || request.Options == nil || *request.Options != options || request.Limit != 5 {
+		t.Fatal("proxy settings did not reach the selected worker", err)
+	}
+	status, _ := json.Marshal(protocol.BrowserStatus{State: "default", Preferences: &protocol.BrowserPreferences{BrowserOptions: options}})
+	f.send("webui", protocol.WebUIFrame{ID: frame.ID, Action: "ready", Data: status})
+	requireHTTPStatus(t, f.response(pendingSettings), 200)
+	f.expectClose(frame.ID)
 	pending := f.browserPost(viewer, "status")
 	channel := f.browserOpen(id, "status", 5)
 	f.send("webui", protocol.WebUIFrame{ID: channel, Action: "ready", Data: json.RawMessage(`{"state":"invalid"}`)})

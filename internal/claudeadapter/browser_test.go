@@ -2,7 +2,9 @@ package claudeadapter
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,6 +211,27 @@ func TestClaudeBrowserResultOnlyResume(t *testing.T) {
 	if !f.thread.NativeStarted {
 		t.Fatal("a browser restart after a result-only turn would create a new native session")
 	}
+}
+
+func TestClaudeBrowserPreparesBeforeStartingNativeTurn(t *testing.T) {
+	cfg, endpoints := browserTestConfig(t)
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	cfg.PrepareBrowser = func(_ context.Context, thread string) error {
+		if unavailable.Load() {
+			return fmt.Errorf("Configured SOCKS5 proxy unavailable")
+		}
+		endpoints.Store(thread, "/tmp/twarm-display-909/agent")
+		return nil
+	}
+	r := startTest(t, cfg)
+	id := startThread(t, r).ID
+	if _, err := r.StartTurn(t.Context(), id, "blocked"); err == nil || !strings.Contains(err.Error(), "SOCKS5") {
+		t.Fatalf("missing proxy error: %v", err)
+	}
+	unavailable.Store(false)
+	runTurn(t, r, id, "retry")
+	checkBrowserLaunch(t, r, id, "/tmp/twarm-display-909/agent", false)
 }
 
 func TestClaudeBrowserFailedRelaunchCancelsQueue(t *testing.T) {

@@ -42,6 +42,7 @@ type LaunchSettings struct {
 }
 
 type Config struct {
+	PrepareBrowser func(context.Context, string) error
 	// BrowserEndpoint returns this thread's temporary MCP socket, or an empty
 	// string for the native defaults. Called under the runtime's admission lock.
 	BrowserEndpoint  func(thread string) string

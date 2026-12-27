@@ -109,6 +109,7 @@
 
   window.TwarmBrowser = { create({ state, api, auth, title, expire, blurEditable }) {
     const trigger = $('show-browser'), shell = $('shell'), dock = el('dock'), display = el('display');
+    const settingsDialog = el('settings-dialog');
     const split = matchMedia('(min-width:1200px)');
     let target, screen, operation, status, poll, retry, issue = '', warning = '';
     let expanded = false, confirming = false, verifying = false, retryCount = 0, pendingAuth = null;
@@ -210,6 +211,15 @@
       if (!current(target)) return;
       const stage = status?.state, busy = !!operation && operation.action !== 'status';
       const online = stage === 'running', control = inControl(), live = screen?.connected && online && !confirming && !issue;
+      el('settings').hidden = !status?.preferences || !controls();
+      el('settings').disabled = busy;
+      if (settingsDialog.open) {
+        const saved = status?.preferences?.saved_at;
+        el('saved-status').textContent = saved ? 'Saved ' + new Date(saved).toLocaleString() : 'No saved login';
+        el('save-state').disabled = busy || !online;
+        el('clear-state').disabled = busy || !saved;
+        el('settings-save').disabled = busy;
+      }
       if (active()) trigger.dataset.active = online ? 'running' : 'waiting';
       else delete trigger.dataset.active;
       trigger.title = online ? 'Interactive browser running' : 'Interactive browser';
@@ -246,12 +256,13 @@
       };
       if (busy) {
         badge('Please wait', 'busy');
-        const label = { start: 'Checking worker…', install: 'Preparing installation…', stop: 'Returning to default…', verify: 'Waiting for sign-in…' };
+        const label = { start: 'Checking worker…', install: 'Preparing installation…', stop: 'Stopping browser…', verify: 'Waiting for sign-in…',
+          configure: 'Saving browser settings…', save_state: 'Saving login…', clear_state: 'Clearing saved login…' };
         info(label[operation.action]); return;
       }
       if (confirming) {
         badge('Interactive browser');
-        info('Stop this browser?', 'The browser window and its temporary profile will close. Future browser tasks return to the agent’s usual setup.', 'Stop browser', 'stop');
+        info('Stop this browser?', status?.preferences?.managed ? 'The browser will close. Saved login and proxy settings stay on the worker. Future agent work can start it again.' : 'The browser window and its temporary profile will close. Future browser tasks return to the agent’s usual setup.', 'Stop browser', 'stop');
         return;
       }
       if (issue) {
@@ -300,7 +311,7 @@
       if (!active() && (dock.hidden || status?.missing?.length || status?.state !== 'default' || controls())) return;
       poll = setTimeout(() => read('status'), !active() || status.state === 'running' ? (dock.hidden ? 15000 : 4000) : 1500);
     }
-    async function read(action) {
+    async function read(action, options) {
       if (confirming && action === 'status') return;
       const t = target;
       if (!current(t) || operation && operation.action !== 'status' || action !== 'status' && !canControl()) return;
@@ -314,7 +325,7 @@
         const r = await fetch(api + '/browser', {
           method: 'POST', credentials: 'same-origin', cache: 'no-store',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.CodexSessionAuth.cookie('__Host-telegramgw-csrf') },
-          body: JSON.stringify({ session_id: t.id, action }),
+          body: JSON.stringify({ session_id: t.id, action, ...(options ? {options} : {}) }),
           signal: AbortSignal.any([op.controller.signal, AbortSignal.timeout(action === 'status' ? 15000 : 60000)]),
         });
         if (!current(t) || operation !== op) return;
@@ -327,6 +338,15 @@
           issue = data?.message || 'The worker did not report browser status. Check the connection and try again.';
         } else {
           status = data;
+          if (['configure', 'save_state', 'clear_state'].includes(action)) {
+            const message = data.settings_error || {configure:'Settings saved.', save_state:'Login saved on worker.', clear_state:'Saved login cleared.'}[action];
+            el('settings-message').textContent = message;
+            el('settings-message').dataset.error = String(!!data.settings_error);
+            if (!data.settings_error && data.preferences) {
+              el('managed').checked = data.preferences.managed;
+              el('proxy').value = data.preferences.proxy || '';
+            }
+          }
           if (status.state !== 'running' || screen?.mode === 'control' && !controls()) dropScreen();
           if (status.state !== 'running') { warning = ''; delete t.view; }
           if (mayWatch(t) && !screen) watch();
@@ -337,6 +357,10 @@
       } finally {
         if (current(t) && operation === op) {
           operation = null;
+          if (issue && settingsDialog.open) {
+            el('settings-message').textContent = issue;
+            el('settings-message').dataset.error = 'true';
+          }
           if (issue) dropScreen();
           render(); schedule();
         }
@@ -395,6 +419,7 @@
       render();
     }
     function hide(cancelVerification = true) {
+      if (settingsDialog.open) settingsDialog.close();
       if (cancelVerification) pendingAuth = null;
       const restore = !dock.hidden;
       dock.hidden = true;
@@ -439,6 +464,35 @@
       if (!dock.hidden || active()) { warning = ''; read('status'); }
     }
     trigger.addEventListener('click', () => dock.hidden ? open() : hide());
+    el('settings').addEventListener('click', () => {
+      if (!current(target) || !controls() || !status?.preferences) return;
+      el('managed').checked = status.preferences.managed;
+      el('proxy').value = status.preferences.proxy || '';
+      el('settings-message').textContent = '';
+      settingsDialog.showModal();
+      render();
+    });
+    el('settings-close').addEventListener('click', () => settingsDialog.close());
+    settingsDialog.addEventListener('close', () => {
+      el('proxy').value = '';
+      el('settings-message').textContent = '';
+    });
+    el('settings-form').addEventListener('submit', event => {
+      event.preventDefault();
+      let proxy = el('proxy').value.trim();
+      if (proxy && !proxy.includes('://')) proxy = 'socks5://' + proxy;
+      const match = proxy.match(/^socks5:\/\/(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]+):(\d{1,5})$/);
+      if (proxy && (!match || Number(match[1]) < 1 || Number(match[1]) > 65535)) {
+        el('settings-message').textContent = 'Enter a SOCKS5 address, for example socks5://127.0.0.1:1080.';
+        el('settings-message').dataset.error = 'true';
+        return;
+      }
+      read('configure', {managed: el('managed').checked || !!proxy, proxy});
+    });
+    el('save-state').addEventListener('click', () => read('save_state'));
+    el('clear-state').addEventListener('click', () => {
+      if (window.confirm('Clear the saved login for this coding session?')) read('clear_state');
+    });
     el('hide').addEventListener('click', () => hide());
     el('size').addEventListener('click', () => { expanded = !expanded; layout(); });
     el('action').addEventListener('click', () => {
@@ -460,7 +514,7 @@
     });
     el('back').addEventListener('click', () => { confirming = false; read('status'); });
     dock.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !display.contains(event.target) && event.target !== el('type') && !pasteDialog.open) hide();
+      if (event.key === 'Escape' && !event.defaultPrevented && !display.contains(event.target) && event.target !== el('type') && !pasteDialog.open && !settingsDialog.open) hide();
     });
     split.addEventListener('change', layout);
     window.addEventListener('pagehide', pause);

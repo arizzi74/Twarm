@@ -115,7 +115,7 @@ func (s *server) processForTurn(thread *savedThread) (*process, error) {
 		}
 		cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"twarm_browser": map[string]any{"command": worker, "args": []string{"browser-mcp", endpoint}}}})
 		args = append(args, "--mcp-config="+string(cfg))
-		prompt += "\nThe user selected Interactive Browser. Use the twarm_browser MCP tools for browser work. " +
+		prompt += "\nThe user selected the Twarm browser. Use the twarm_browser MCP tools for browser work, including any saved logins and configured proxy. Keep normal tabs in its shared browser context. " +
 			interactive.PrivateFillHint(worker, `"$TWARM_BROWSER_ENDPOINT"`) + interactive.AgentGuidance
 	}
 	args = append(args, "--append-system-prompt="+prompt)

@@ -37,7 +37,7 @@ func (a *Agent) browserTargetCurrent(ctx context.Context, t interactive.Target) 
 func (a *Agent) browserCommand(t interactive.Target, q protocol.BrowserRequest) protocol.BrowserStatus {
 	a.updateMu.RLock()
 	defer a.updateMu.RUnlock()
-	if q.Action == "start" || q.Action == "install" {
+	if q.Action == "start" || q.Action == "install" || q.Action == "configure" || q.Action == "save_state" || q.Action == "clear_state" {
 		if a.update != nil {
 			return protocol.BrowserStatus{State: "error", Message: "Worker maintenance is running. Please retry after the update."}
 		}
@@ -130,3 +130,26 @@ func (p *webUIRelays) openBrowser(f protocol.WebUIFrame) {
 // Viewers and short-lived controls share a separate budget. Saturating it
 // cannot prevent a user from attaching to a coding session or downloading.
 const maxBrowserStreams = 16
+
+// Native turn callbacks resolve the same durable session ID used by the Web
+// UI. This also covers queued Claude turns and Telegram-initiated work.
+func (m *RuntimeManager) prepareBrowser(ctx context.Context, profile, thread string) error {
+	if m.browsers == nil {
+		return nil
+	}
+	runtime, found, err := m.store.RuntimeForProfile(profile)
+	if err != nil || !found {
+		return err
+	}
+	if _, live, ok := m.Client(runtime.ID); ok {
+		runtime = live
+	}
+	session, found, err := m.store.browserSession(ctx, runtime.ID, thread)
+	if err != nil {
+		return err
+	}
+	if found && !session.Deleted && !session.Archived {
+		return m.browsers.Prepare(ctx, browserTarget(runtime, session))
+	}
+	return nil
+}

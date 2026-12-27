@@ -167,7 +167,7 @@ func (m *Manager) CodexContext(profile, thread string) json.RawMessage {
 	}
 	m.contexts[key] = true
 	cmd := "'" + strings.ReplaceAll(exe, "'", "'\\''") + "' browser-tool " + endpoint
-	hint := "The user selected Twarm Interactive Browser for this coding session. Use the existing visible Playwright browser for browser work. " +
+	hint := "The user selected the Twarm browser for this coding session. Use the existing Playwright browser for browser work, including any saved logins and configured proxy. Keep normal tabs in its shared browser context. " +
 		"Invoke its MCP tools via the shell command " + cmd + " list for schemas, or " + cmd + " browser_snapshot '{}' for the current page. Replace browser_snapshot and the JSON object to call a listed tool. " +
 		PrivateFillHint(exe, endpoint) +
 		"If the sandbox denies access to the browser socket and policy permits, request standard Codex approval for that specific browser-tool or browser-fill invocation only. Never change sandbox settings or request a permanent rule. If approval is unavailable or denied, explain the restriction and pause. " +

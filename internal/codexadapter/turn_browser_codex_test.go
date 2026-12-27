@@ -3,6 +3,7 @@ package codexadapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,16 @@ import (
 	"testing"
 	"time"
 )
+
+func TestBrowserCodexPreparationFailureDoesNotSendTurn(t *testing.T) {
+	client, fake := newFake(t)
+	initialize(t, client, fake)
+	client.config.PrepareTurn = func(context.Context, string) error { return errors.New("Configured SOCKS5 proxy unavailable") }
+	client.config.TurnContext = func(string) json.RawMessage { t.Fatal("context read before browser was ready"); return nil }
+	if _, err := client.StartTurn(t.Context(), "selected", "test"); err == nil || !strings.Contains(err.Error(), "SOCKS5") {
+		t.Fatalf("missing proxy error: %v", err)
+	}
+}
 
 const browserTestContext = `{"twarm_browser":{"kind":"application","value":"Use the existing test browser."}}`
 

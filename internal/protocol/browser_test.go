@@ -39,6 +39,31 @@ func TestInteractiveBrowserRequestValidation(t *testing.T) {
 	}
 }
 
+func TestBrowserProxySettingsValidation(t *testing.T) {
+	for _, address := range []string{"socks5://127.0.0.1:1080", "socks5://proxy.test:9000", "socks5://[::1]:1080"} {
+		p, _ := json.Marshal(BrowserRequest{Action: "configure", Limit: 2, Options: &BrowserOptions{Managed: true, Proxy: address}})
+		if got, err := DecodeBrowserRequest(p); err != nil || got.Options.Proxy != address {
+			t.Fatalf("valid proxy rejected: %v", err)
+		}
+	}
+	for _, address := range []string{"http://proxy.test:1080", "socks5://user:pass@proxy.test:1080", "socks5://proxy.test:0", "socks5://proxy.test:65536", "socks5://proxy.test", "socks5://proxy.test:1080/path", "socks5://proxy.test:1080?option=x", "socks5://proxy.test:1080#fragment"} {
+		p, _ := json.Marshal(BrowserRequest{Action: "configure", Limit: 2, Options: &BrowserOptions{Managed: true, Proxy: address}})
+		if _, err := DecodeBrowserRequest(p); err == nil {
+			t.Fatalf("invalid proxy accepted: %s", address)
+		}
+	}
+	for _, raw := range []string{
+		`{"action":"configure","limit":2}`,
+		`{"action":"configure","limit":2,"options":{"managed":false,"proxy":"socks5://localhost:1080"}}`,
+		`{"action":"start","limit":2,"options":{"managed":true}}`,
+		`{"action":"configure","limit":2,"options":{"managed":true,"cookies":[]}}`,
+	} {
+		if _, err := DecodeBrowserRequest(json.RawMessage(raw)); err == nil {
+			t.Fatal("invalid options accepted", raw)
+		}
+	}
+}
+
 func TestBrowserStatusValidation(t *testing.T) {
 	for _, s := range []BrowserStatus{
 		{State: "waiting", Position: -1}, {State: "running", Message: strings.Repeat("m", 1001)},

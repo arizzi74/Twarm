@@ -56,6 +56,7 @@ type ClientInfo struct {
 // Config controls a Client. Command defaults to "codex" and each request gets
 // RequestTimeout when its caller did not already provide a deadline.
 type Config struct {
+	PrepareTurn func(context.Context, string) error
 	// TurnContext supplies worker-owned, thread-local application context.
 	TurnContext func(thread string) json.RawMessage
 	// TurnContextCleared runs only after Codex accepts an explicit {} clear.

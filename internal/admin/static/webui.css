@@ -363,6 +363,14 @@
 #browser-paste-dialog label{display:block;color:var(--muted);font-size:.92rem;line-height:1.5}
 #browser-paste-text{width:100%;margin:14px 0;font-size:16px}
 #browser-paste-dialog .browser-actions{justify-content:flex-end}
+#browser-settings-dialog{width:min(440px,calc(100% - 24px));max-height:calc(var(--viewport-height,100dvh) - 24px);overflow:auto;padding:18px;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:12px}
+#browser-settings-dialog::backdrop{background:#0009}
+#browser-settings-dialog h3{margin:0 0 10px;font-size:1rem}
+#browser-settings-dialog p{line-height:1.45;margin:8px 0 14px}
+#browser-settings-dialog section{margin-top:20px;padding-top:16px;border-top:1px solid var(--border)}
+#browser-proxy{width:100%;margin-top:6px;font-size:16px}
+.browser-managed{display:flex;gap:8px;align-items:center}
+#browser-settings-message[data-error=true]{color:var(--error)}
 @container browser (max-width:810px){
   #browser-shortcuts{order:-1;flex:1 0 100%;min-width:0}
   #browser-shortcuts button{flex:1;padding-inline:4px;min-width:0}

@@ -82,6 +82,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer cancel()
 	a.ctx = ctx
 	a.manager.browsers = interactive.New(ctx, a.browserTargetCurrent)
+	a.manager.browsers.SetStateDirectory(a.cfg.StateFile + ".browser")
 	defer a.manager.browsers.Close()
 	runtimeDone := make(chan error, 1)
 	go func() { runtimeDone <- a.manager.Run(ctx) }()
@@ -1130,6 +1131,13 @@ func (s *sessionActor) start(c protocol.Command) {
 	}
 	if !s.resumeForCommand(c, client) {
 		return
+	}
+	if s.agent.cfg.AgentKind == "claude" {
+		if err := s.agent.manager.browsers.Prepare(s.agent.ctx, browserTarget(runtime, s.session)); err != nil {
+			_, recordErr := s.agent.reject(c, protocol.CodexProtocolError, err.Error())
+			s.agent.report(recordErr)
+			return
+		}
 	}
 	var turn codexadapter.Turn
 	var err error

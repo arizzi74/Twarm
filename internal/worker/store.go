@@ -610,6 +610,23 @@ func (s *Store) ListSessions(runtimeID string) ([]protocol.Session, error) {
 	return s.ListSessionsContext(context.Background(), runtimeID)
 }
 
+func (s *Store) browserSession(ctx context.Context, runtimeID, threadID string) (protocol.Session, bool, error) {
+	var session protocol.Session
+	found := false
+	err := s.db.ViewContext(ctx, func(tx *workerdb.Tx) error {
+		value := tx.Bucket(bucketSessions).Get(sessionKey(runtimeID, threadID))
+		if value == nil {
+			return nil
+		}
+		if err := json.Unmarshal(value, &session); err != nil {
+			return err
+		}
+		found = true
+		return nil
+	})
+	return session, found, err
+}
+
 func (s *Store) ListSessionsContext(ctx context.Context, runtimeID string) ([]protocol.Session, error) {
 	var sessions []protocol.Session
 	err := s.db.ViewContext(ctx, func(tx *workerdb.Tx) error {

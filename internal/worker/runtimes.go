@@ -269,6 +269,7 @@ func (m *RuntimeManager) startProfile(ctx context.Context, profile config.Runtim
 	} else {
 		client, err = m.start(ctx, codexadapter.Config{
 			Command: profile.CodexBinary, WorkingDirectory: profile.WorkingDirectory, Stderr: io.Discard,
+			PrepareTurn:        func(ctx context.Context, thread string) error { return m.prepareBrowser(ctx, profile.ID, thread) },
 			TurnContext:        func(thread string) json.RawMessage { return m.browsers.CodexContext(profile.ID, thread) },
 			TurnContextCleared: func(thread string) { m.browsers.CodexContextCleared(profile.ID, thread) },
 		})

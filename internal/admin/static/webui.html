@@ -128,6 +128,7 @@
       <div id="browser-divider" role="separator" aria-label="Resize browser panel" aria-orientation="vertical" aria-controls="browser-dock" tabindex="0"></div>
       <header class="browser-head">
         <div><h2 id="browser-title">Interactive browser</h2><p id="browser-target" class="small muted"></p></div>
+        <button id="browser-settings" type="button" class="quiet" aria-label="Browser settings" title="Browser settings" hidden>⚙</button>
         <button id="browser-size" type="button" class="quiet" aria-label="Expand browser" title="Expand browser">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg>
         </button>
@@ -178,6 +179,27 @@
           <button type="button" class="quiet" id="browser-paste-cancel">Cancel</button>
           <button type="button" class="primary" id="browser-paste-send" disabled>Paste</button>
         </div>
+      </dialog>
+      <dialog id="browser-settings-dialog" aria-labelledby="browser-settings-title">
+        <form id="browser-settings-form">
+          <div class="settings-heading"><h3 id="browser-settings-title">Browser settings</h3><button type="button" class="quiet" id="browser-settings-close" aria-label="Close settings">×</button></div>
+          <label class="browser-managed"><input type="checkbox" id="browser-managed"> Use this browser for agent work</label>
+          <p class="small muted">Codex or Claude Code will use the same browser when the viewer is closed.</p>
+          <label for="browser-proxy">SOCKS5 proxy on worker</label>
+          <input type="text" id="browser-proxy" maxlength="256" placeholder="socks5://127.0.0.1:1080" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <p class="small muted">Leave empty for direct access. Stop the browser before changing proxy.</p>
+          <button type="submit" class="primary" id="browser-settings-save">Save settings</button>
+        </form>
+        <section>
+          <h3>Saved login</h3>
+          <p id="browser-saved-status" class="small muted"></p>
+          <p class="small muted">Save cookies and local storage from the open browser. Future starts restore this encrypted snapshot on the worker.</p>
+          <div class="browser-actions">
+            <button type="button" id="browser-save-state">Save login</button>
+            <button type="button" id="browser-clear-state" class="quiet">Clear saved login</button>
+          </div>
+        </section>
+        <p id="browser-settings-message" role="status" class="small"></p>
       </dialog>
     </section>
   </main>

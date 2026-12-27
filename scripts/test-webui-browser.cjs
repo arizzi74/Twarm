@@ -34,7 +34,7 @@ async function setup(page, user) {
     if (pathname.endsWith('/webui/browser')) {
       assert.equal(req.method(),'POST');
       assert.equal(req.headers()['x-csrf-token'],'test-csrf');
-      const {session_id:id, action} = req.postDataJSON();
+      const {session_id:id, action, options} = req.postDataJSON();
       effects.calls++;
       if (action !== 'status') effects.actions.push([id,action]);
       const allowed = {can_control: !!(user.is_admin || user.can_control_browser), can_install: !!user.is_admin};
@@ -48,7 +48,16 @@ async function setup(page, user) {
         effects.states[id]='installing';
       }
       if (action === 'stop') effects.states[id]='default';
-      return route.fulfill({json:{state:effects.states[id],position:effects.states[id]==='waiting'?2:0,clipboard:!effects.oldScreen,...allowed}});
+      const prefs = effects.preferences?.[id];
+      let settings_error;
+      if (prefs && action === 'configure') {
+        if (effects.states[id] === 'running' && (prefs.proxy || '') !== options.proxy) settings_error = 'Stop the browser before changing its proxy.';
+        else Object.assign(prefs, options);
+      }
+      if (prefs && action === 'save_state') Object.assign(prefs, {managed:true,saved_at:new Date().toISOString()});
+      if (prefs && action === 'clear_state') delete prefs.saved_at;
+      return route.fulfill({json:{state:effects.states[id],position:effects.states[id]==='waiting'?2:0,clipboard:!effects.oldScreen,...allowed,
+        preferences:allowed.can_control ? prefs : undefined,settings_error}});
     }
     if (pathname.startsWith('/tgw/api/')) return route.fulfill({json:{}});
     const file=pathname.includes('/static/')?path.basename(pathname):'webui.html';
@@ -505,12 +514,52 @@ async function checkPermissions(browser) {
   }
 }
 
+async function checkBrowserSettings(browser, mobile) {
+  const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1400,height:840},hasTouch:mobile});
+  page.setDefaultTimeout(7500);
+  try {
+    const effects=await setup(page,{can_control_browser:true});
+    effects.preferences={codex:{managed:false},claude:{managed:false}};
+    if (mobile) await page.click('#show-sessions');
+    await page.locator('[data-session-id=claude]').first().click();
+    await page.waitForSelector('#connection[data-state=connected]');
+    await page.click('#show-browser');
+    await page.click('#browser-settings');
+    await page.fill('#browser-proxy','127.0.0.1:1080');
+    await page.click('#browser-settings-save');
+    await page.getByText('Settings saved.',{exact:true}).waitFor();
+    assert.deepEqual(effects.preferences.claude,{managed:true,proxy:'socks5://127.0.0.1:1080'});
+    assert.deepEqual(effects.preferences.codex,{managed:false});
+    assert.ok(await page.locator('#browser-save-state').isDisabled());
+    await page.click('#browser-settings-close');
+    await page.click('#browser-action');
+    await page.getByText('Agent control',{exact:true}).waitFor();
+    await page.click('#browser-settings');
+    await page.click('#browser-save-state');
+    await page.getByText('Login saved on worker.',{exact:true}).waitFor();
+    assert.ok(effects.preferences.claude.saved_at);
+    await page.fill('#browser-proxy','socks5://127.0.0.1:1081');
+    await page.click('#browser-settings-save');
+    await page.getByText('Stop the browser before changing its proxy.',{exact:true}).waitFor();
+    assert.equal(effects.preferences.claude.proxy,'socks5://127.0.0.1:1080');
+    page.once('dialog', d=>d.accept());
+    await page.click('#browser-clear-state');
+    await page.getByText('Saved login cleared.',{exact:true}).waitFor();
+    assert.equal(effects.preferences.claude.saved_at,undefined);
+    assert.equal(await page.inputValue('#browser-proxy'),'socks5://127.0.0.1:1080');
+    await page.click('#browser-settings-close');
+    assert.deepEqual(await page.evaluate(()=>trace.errors),[]);
+  } finally {await page.close();}
+}
+
 (async()=>{
   const browser=await playwright[process.env.WEBUI_BROWSER || 'chromium'].launch({headless:true});
   try {
     await check(browser,false);
     await check(browser,true);
     await checkPermissions(browser);
-    console.log('Interactive browser passed · opt-in, installation, reauthentication, queue, real noVNC rendering, control, shortcuts, clipboard, mobile pinch zoom, session isolation and permissions.');
+    await checkBrowserSettings(browser,false);
+    await checkBrowserSettings(browser,true);
+    console.log('Interactive browser passed · opt-in, installation, reauthentication, queue, real noVNC rendering, control, shortcuts, clipboard, mobile pinch zoom, session isolation, permissions, saved login and SOCKS5 settings.');
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

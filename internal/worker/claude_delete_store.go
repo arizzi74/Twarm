@@ -261,13 +261,21 @@ func purgeClaudeSessionData(tx *workerdb.Tx, session protocol.Session) error {
 }
 
 func (a *Agent) deleteStoredSession(runtime protocol.Runtime, session protocol.Session) (protocol.Session, error) {
+	var saved protocol.Session
+	var err error
 	if a.cfg.AgentKind != "claude" {
-		return a.store.DeleteSession(runtime, session)
+		saved, err = a.store.DeleteSession(runtime, session)
+	} else {
+		saved, err = a.store.deleteSession(runtime, session, true)
+		if err == nil {
+			a.webHistory.forgetSession(runtime.ID, session.ThreadID)
+			a.webConversation.forgetSession(runtime.ID, session.ThreadID)
+		}
 	}
-	saved, err := a.store.deleteSession(runtime, session, true)
-	if err == nil {
-		a.webHistory.forgetSession(runtime.ID, session.ThreadID)
-		a.webConversation.forgetSession(runtime.ID, session.ThreadID)
+	if err == nil && a.manager != nil {
+		if cleanupErr := a.manager.browsers.Forget(browserTarget(runtime, session)); cleanupErr != nil && a.log != nil {
+			a.log.Warn("Could not remove encrypted browser state for a deleted session", "session_id", session.ID)
+		}
 	}
 	return saved, err
 }

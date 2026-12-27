@@ -335,6 +335,48 @@ TWARM_CUTOVER_ALLOWED = frozenset({
 })
 
 
+BROWSER_PERSISTENCE_ALLOWED = frozenset({
+    '.github/workflows/installer-release-launch.yml',
+    '.github/workflows/release.yml',
+    '.github/workflows/retry-release-runners.yml',
+    'docs/overview.md',
+    'docs/webui.md',
+    'internal/admin/static/webui-browser.js',
+    'internal/admin/static/webui.css',
+    'internal/admin/static/webui.html',
+    'internal/admin/webui_browser.go',
+    'internal/admin/webui_browser_test.go',
+    'internal/buildinfo/version.go',
+    'internal/claudeadapter/browser_test.go',
+    'internal/claudeadapter/process.go',
+    'internal/claudeadapter/queue.go',
+    'internal/claudeadapter/runtime.go',
+    'internal/codexadapter/client.go',
+    'internal/codexadapter/turn_browser_codex_test.go',
+    'internal/codexadapter/types.go',
+    'internal/interactive/agent.go',
+    'internal/interactive/desktop.go',
+    'internal/interactive/manager.go',
+    'internal/interactive/mcp.go',
+    'internal/interactive/persistence.go',
+    'internal/interactive/persistence_test.go',
+    'internal/protocol/browser.go',
+    'internal/protocol/browser_test.go',
+    'internal/worker/agent.go',
+    'internal/worker/claude_delete_store.go',
+    'internal/worker/claude_runtime.go',
+    'internal/worker/runtimes.go',
+    'internal/worker/store.go',
+    'internal/worker/webui.go',
+    'internal/worker/webui_browser.go',
+    'internal/worker/webui_browser_codex_test.go',
+    'scripts/check-installer-release.py',
+    'scripts/test-webui-browser.cjs',
+    'scripts/test_ci_installer_release.py',
+    'scripts/test_ci_release_runner_retry.py',
+})
+
+
 class ScopeError(Exception):
     pass
 
@@ -344,7 +386,7 @@ def git(*arguments, root=ROOT):
 
 
 def validate(tag, baseline, commit, latest, root=ROOT, scope="installer"):
-    if scope not in ("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover"):
+    if scope not in ("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence"):
         raise ScopeError("Unknown focused release scope")
     target = STABLE.fullmatch(tag)
     previous = STABLE.fullmatch(baseline)
@@ -363,7 +405,7 @@ def validate(tag, baseline, commit, latest, root=ROOT, scope="installer"):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     names = git("diff", "--name-only", "--no-renames", "-z", base, commit, "--", root=root).split(b"\0")
     changed = {name.decode("utf-8", errors="strict") for name in names if name}
-    allowed = {"installer": ALLOWED, "claude-compaction": COMPACTION_ALLOWED, "claude-usage": USAGE_ALLOWED, "claude-skills": SKILLS_ALLOWED, "claude-skills-ui": SKILLS_UI_ALLOWED, "webui-questions": QUESTIONS_ALLOWED, "webui": WEBUI_ALLOWED, "worker-maintenance": WORKER_MAINTENANCE_ALLOWED, "claude-mcp": CLAUDE_MCP_ALLOWED, "archive-compatibility": ARCHIVE_COMPATIBILITY_ALLOWED, "twarm-migration": TWARM_MIGRATION_ALLOWED, "twarm-cutover": TWARM_CUTOVER_ALLOWED}[scope] | {f"docs/releases/{tag}.md"}
+    allowed = {"installer": ALLOWED, "claude-compaction": COMPACTION_ALLOWED, "claude-usage": USAGE_ALLOWED, "claude-skills": SKILLS_ALLOWED, "claude-skills-ui": SKILLS_UI_ALLOWED, "webui-questions": QUESTIONS_ALLOWED, "webui": WEBUI_ALLOWED, "worker-maintenance": WORKER_MAINTENANCE_ALLOWED, "claude-mcp": CLAUDE_MCP_ALLOWED, "archive-compatibility": ARCHIVE_COMPATIBILITY_ALLOWED, "twarm-migration": TWARM_MIGRATION_ALLOWED, "twarm-cutover": TWARM_CUTOVER_ALLOWED, "browser-persistence": BROWSER_PERSISTENCE_ALLOWED}[scope] | {f"docs/releases/{tag}.md"}
     if not changed or changed - allowed:
         raise ScopeError("Focused release contains an empty or out-of-scope change set")
     # Even an allowed path must remain an ordinary file, never executable
@@ -391,7 +433,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("repo", "tag", "baseline", "commit"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--scope", choices=("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover"), default="installer")
+    parser.add_argument("--scope", choices=("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence"), default="installer")
     args = parser.parse_args()
     try:
         changed = validate(args.tag, args.baseline, args.commit, latest_release(args.repo), scope=args.scope)

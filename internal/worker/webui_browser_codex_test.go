@@ -146,4 +146,14 @@ func TestBrowserCodexWebUIAndRuntime(t *testing.T) {
 	if adapter.TurnContext("thread") != nil || forward("turn/start") != nil {
 		t.Fatal("accepted Web UI clear was not acknowledged across channels")
 	}
+	reply(accepted)
+	r.ctx = t.Context()
+	browsers.SetStateDirectory(t.TempDir())
+	settings := protocol.BrowserOptions{Managed: true}
+	if st := browsers.Command(target, protocol.BrowserRequest{Action: "configure", Limit: 1, Options: &settings}); st.SettingsError != "" {
+		t.Fatal(st)
+	}
+	if got := forward("turn/start"); len(got) == 0 || string(got) == "{}" || browsers.Endpoint(target.ProfileID, target.ThreadID) == "" {
+		t.Fatal("opt-in managed browser was not started for the agent's prompt")
+	}
 }

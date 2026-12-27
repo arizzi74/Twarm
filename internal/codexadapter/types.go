@@ -895,6 +895,11 @@ func (c *Client) StartTurnWithImages(ctx context.Context, threadID, text string,
 	if err != nil {
 		return Turn{}, err
 	}
+	if c.config.PrepareTurn != nil {
+		if err := c.config.PrepareTurn(ctx, threadID); err != nil {
+			return Turn{}, &RPCError{Code: -32000, Message: err.Error()}
+		}
+	}
 	var reply struct {
 		Turn json.RawMessage `json:"turn"`
 	}

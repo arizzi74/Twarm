@@ -4,6 +4,7 @@ package interactive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"slices"
@@ -38,6 +39,7 @@ type Manager struct {
 	check        func(context.Context) (browserdeps.Tools, []string, error)
 	installDeps  func(context.Context, func(string)) error
 	launch       func(context.Context, browserdeps.Tools, *room) (*desktop, error)
+	vault        *browserVault
 }
 
 type installation struct {
@@ -49,16 +51,19 @@ type installation struct {
 // All mutable fields except the tool lease are protected by Manager.mu.
 // The controller and the MCP dispatcher share a gate even across reconnects.
 type room struct {
-	manager *Manager
-	target  Target
-	ctx     context.Context
-	cancel  context.CancelFunc
-	status  protocol.BrowserStatus
-	desktop *desktop
-	slot    chan struct{}
-	lastUse time.Time
-	viewers int
-	lease   chan struct{}
+	manager    *Manager
+	target     Target
+	ctx        context.Context
+	cancel     context.CancelFunc
+	status     protocol.BrowserStatus
+	desktop    *desktop
+	slot       chan struct{}
+	lastUse    time.Time
+	viewers    int
+	lease      chan struct{}
+	options    protocol.BrowserOptions
+	savedState json.RawMessage
+	saving     bool
 }
 
 func New(ctx context.Context, valid func(context.Context, Target) bool) *Manager {
@@ -116,7 +121,15 @@ func (m *Manager) setLimit(limit int) {
 
 // Command never performs an installation on a probe, session open or start.
 // Only the explicit admin-only install action can create the shared job.
-func (m *Manager) Command(t Target, q protocol.BrowserRequest) protocol.BrowserStatus {
+func (m *Manager) Command(t Target, q protocol.BrowserRequest) (result protocol.BrowserStatus) {
+	if q.Action == "save_state" {
+		err := m.saveState(t, nil)
+		result := m.Command(t, protocol.BrowserRequest{Action: "status", Limit: q.Limit})
+		if err != nil {
+			result.SettingsError = err.Error()
+		}
+		return result
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	normal := protocol.BrowserStatus{State: "default"}
@@ -129,10 +142,75 @@ func (m *Manager) Command(t Target, q protocol.BrowserRequest) protocol.BrowserS
 		r = nil
 	}
 	m.setLimit(q.Limit)
-	if q.Action == "stop" {
-		if r != nil {
-			m.remove(r)
+	if q.Action == "stop" && r != nil {
+		m.remove(r)
+		r = nil
+	}
+	record, err := m.vault.read(t)
+	if err != nil {
+		return protocol.BrowserStatus{State: "error", Message: "Saved browser settings cannot be read. Check the worker's private browser storage."}
+	}
+	if m.vault != nil {
+		defer func() { result.Preferences = &record.BrowserPreferences }()
+	}
+	defer func() { clear(record.State) }()
+	// This internal action is used at turn admission. Recheck the opt-in
+	// while holding the same lock used by settings changes.
+	if q.Action == "auto_start" {
+		if !record.Managed {
+			return normal
 		}
+		if m.limit == 0 {
+			m.setLimit(2)
+		}
+		q.Action, q.Limit = "start", m.limit
+	}
+	if q.Action == "configure" || q.Action == "clear_state" {
+		result := normal
+		if r != nil {
+			result = r.status
+		}
+		if m.vault == nil {
+			result.SettingsError = "Browser settings are unavailable on this worker."
+			return result
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, 4*time.Second)
+		valid := m.valid(ctx, t)
+		cancel()
+		if !valid {
+			result.SettingsError = "The coding session is no longer available."
+			return result
+		}
+		if r != nil && r.saving {
+			result.SettingsError = "A browser snapshot is being saved. Try again shortly."
+			return result
+		}
+		if q.Action == "configure" {
+			if q.Options == nil || !q.Options.Valid() {
+				result.SettingsError = "Enter a valid SOCKS5 address."
+				return result
+			}
+			if r != nil && r.ctx.Err() == nil && (r.status.State == "running" || r.status.State == "starting" || r.status.State == "waiting" || r.status.State == "installing") && r.options.Proxy != q.Options.Proxy {
+				result.SettingsError = "Stop the browser before changing its proxy. Save your login first if you need it."
+				return result
+			}
+			record.BrowserOptions = *q.Options
+		} else {
+			clear(record.State)
+			record.State = nil
+			record.SavedAt = ""
+		}
+		if err := m.vault.write(t, record); err != nil {
+			result.SettingsError = "Could not save private browser settings on the worker."
+			// Return the actual persisted preferences if the write failed.
+			if old, e := m.vault.read(t); e == nil {
+				clear(record.State)
+				record = old
+			}
+		}
+		return result
+	}
+	if q.Action == "stop" {
 		return normal
 	}
 	if r != nil {
@@ -161,7 +239,7 @@ func (m *Manager) Command(t Target, q protocol.BrowserRequest) protocol.BrowserS
 		return protocol.BrowserStatus{State: "error", Message: "Too many browser requests. Stop an unused browser and retry."}
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	r = &room{manager: m, target: t, ctx: ctx, cancel: cancel, slot: make(chan struct{}), lease: make(chan struct{}, 1), lastUse: time.Now(), status: protocol.BrowserStatus{State: "starting"}}
+	r = &room{manager: m, target: t, ctx: ctx, cancel: cancel, slot: make(chan struct{}), lease: make(chan struct{}, 1), lastUse: time.Now(), status: protocol.BrowserStatus{State: "starting"}, options: record.BrowserOptions, savedState: append(json.RawMessage(nil), record.State...)}
 	m.rooms[t.SessionID] = r
 	job := m.install
 	if job == nil && q.Action == "install" {
@@ -242,6 +320,7 @@ func (r *room) current() bool {
 
 func (r *room) run(job *installation) {
 	m := r.manager
+	defer func() { clear(r.savedState); r.savedState = nil }()
 	defer func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -288,6 +367,8 @@ func (r *room) run(job *installation) {
 		return
 	}
 	d, err := m.launch(r.ctx, tools, r)
+	clear(r.savedState)
+	r.savedState = nil
 	if err != nil {
 		r.failed(err)
 		return
@@ -386,6 +467,7 @@ func (m *Manager) View(ctx context.Context, t Target, control bool, fn func(cont
 	m.mu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(r.ctx, cancel)
+	leased := false
 	defer func() {
 		stop()
 		cancel()
@@ -396,12 +478,15 @@ func (m *Manager) View(ctx context.Context, t Target, control bool, fn func(cont
 		r.viewers--
 		r.lastUse = time.Now()
 		m.mu.Unlock()
+		if leased {
+			<-r.lease
+		}
 	}()
 	if control {
 		// Wait for a running MCP action to finish before accepting input.
 		select {
 		case r.lease <- struct{}{}:
-			defer func() { <-r.lease }()
+			leased = true
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(10 * time.Second):

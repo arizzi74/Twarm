@@ -22,7 +22,7 @@ func browserAllowed(access registry.WebAccess, id, action string) bool {
 	switch action {
 	case "status", "view":
 		return access.CanViewBrowser
-	case "start", "stop", "control":
+	case "start", "stop", "control", "configure", "save_state", "clear_state":
 		return access.CanControlBrowser
 	case "install":
 		return access.IsAdmin
@@ -77,14 +77,20 @@ func (s *Server) webuiBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		SessionID string `json:"session_id"`
-		Action    string `json:"action"`
+		SessionID string                   `json:"session_id"`
+		Action    string                   `json:"action"`
+		Options   *protocol.BrowserOptions `json:"options,omitempty"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
 	switch input.Action {
-	case "status", "start", "stop":
+	case "status", "start", "stop", "save_state", "clear_state":
+	case "configure":
+		if input.Options == nil || !input.Options.Valid() {
+			bad(w)
+			return
+		}
 	case "install":
 		if credential, ok = s.requireFreshAuth(w, r); !ok {
 			return
@@ -93,11 +99,16 @@ func (s *Server) webuiBrowser(w http.ResponseWriter, r *http.Request) {
 		bad(w)
 		return
 	}
+	if input.Action != "configure" && input.Options != nil {
+		bad(w)
+		return
+	}
 	access := credential.Access
 	session, request, ok := s.browserTarget(w, r, access, input.SessionID, input.Action)
 	if !ok {
 		return
 	}
+	request.Options = input.Options
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	stream, err := s.webui.OpenBrowser(ctx, session, request)
@@ -127,6 +138,9 @@ func (s *Server) webuiBrowser(w http.ResponseWriter, r *http.Request) {
 			for i, name := range status.Missing {
 				status.Missing[i] = s.redactor.Redact(name)
 			}
+		}
+		if !access.CanControlBrowser {
+			status.Preferences = nil
 		}
 		writeJSON(w, 200, struct {
 			protocol.BrowserStatus

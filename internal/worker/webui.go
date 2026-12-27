@@ -530,6 +530,11 @@ func (r *webUIRelay) clientMessage(data []byte) ([]byte, error) {
 		r.observerReady = false
 		r.resumed = false
 	}
+	if rpc.Method == "turn/start" && r.pool != nil && r.pool.c != nil {
+		if err := r.pool.c.browsers.Prepare(r.ctx, browserTarget(r.runtime, r.session)); err != nil {
+			return nil, err
+		}
+	}
 	if rpc.Method == "turn/start" && r.pool != nil && r.pool.c != nil && r.pool.c.cfg.AgentKind != "claude" {
 		if extra := r.pool.c.browsers.CodexContext(r.runtime.ProfileID, r.session.ThreadID); len(extra) > 0 {
 			params["additionalContext"] = extra

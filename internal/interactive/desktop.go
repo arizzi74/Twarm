@@ -37,6 +37,7 @@ type desktop struct {
 	seq                      int
 	tools                    json.RawMessage
 	allowed                  map[string]bool
+	canSaveState             bool
 	privateFields            privateFields
 }
 
@@ -54,6 +55,9 @@ func xAuthority(path string) (string, error) {
 }
 
 func launchDesktop(parent context.Context, t browserdeps.Tools, r *room) (*desktop, error) {
+	if err := checkProxy(parent, r.options.Proxy); err != nil {
+		return nil, err
+	}
 	dir, err := os.MkdirTemp("/tmp", "twarm-display-")
 	if err != nil {
 		return nil, errors.New("Cannot prepare the private browser directory.")
@@ -103,20 +107,32 @@ func launchDesktop(parent context.Context, t browserdeps.Tools, r *room) (*deskt
 	if st, err := os.Lstat(d.screen); err != nil || st.Mode()&os.ModeSocket == 0 || st.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("TigerVNC did not create a private screen socket.")
 	}
+	args := []string{"--window-size=1280,800", "--window-position=0,0", "--disable-dev-shm-usage", "--disable-background-networking"}
+	launch := map[string]any{"executablePath": t.Chromium, "headless": false, "chromiumSandbox": true}
+	if r.options.Proxy != "" {
+		launch["proxy"] = map[string]string{"server": r.options.Proxy}
+		args = append(args, "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+	}
+	launch["args"] = args
+	contextOptions := map[string]any{"viewport": nil}
+	if len(r.savedState) != 0 {
+		contextOptions["storageState"] = r.savedState
+	}
 	config := map[string]any{
 		"browser": map[string]any{
 			"browserName": "chromium", "isolated": true,
-			"launchOptions": map[string]any{"executablePath": t.Chromium, "headless": false, "chromiumSandbox": true,
-				"args": []string{"--window-size=1280,800", "--window-position=0,0", "--disable-dev-shm-usage", "--disable-background-networking"}},
-			"contextOptions": map[string]any{"viewport": nil},
+			"launchOptions":  launch,
+			"contextOptions": contextOptions,
 		},
 	}
 	b, err := json.Marshal(config)
+	defer clear(b)
 	path := filepath.Join(dir, "browser.json")
 	if err != nil || os.WriteFile(path, b, 0600) != nil {
 		return nil, errors.New("Cannot configure the isolated browser.")
 	}
-	d.node = exec.Command(t.Node, t.MCP, "--config", path, "--ignore-roots", "--sandbox", "--no-webmcp", "--idle-timeout", "0", "--output-dir", dir,
+	defer os.Remove(path)
+	d.node = exec.Command(t.Node, t.MCP, "--config", path, "--ignore-roots", "--sandbox", "--no-webmcp", "--caps=storage", "--idle-timeout", "0", "--output-dir", dir,
 		"--timeout-action", "10000", "--timeout-navigation", "30000")
 	d.input, err = d.node.StdinPipe()
 	if err != nil {
@@ -147,7 +163,7 @@ func launchDesktop(parent context.Context, t browserdeps.Tools, r *room) (*deskt
 			}
 		}
 	})
-	if err := d.initialize(setup); err != nil {
+	if err := d.initialize(setup, r.manager.vault != nil); err != nil {
 		return nil, err
 	}
 	d.listener, err = net.Listen("unix", d.agentSocket)

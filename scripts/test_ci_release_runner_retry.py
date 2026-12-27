@@ -106,6 +106,45 @@ class ReleaseRunnerRetryTest(unittest.TestCase):
                          for identity, name in enumerate(focused_jobs, start=106))
         self.assertTrue(self.invoke())
 
+    def browser_dispatch(self):
+        self.run["event"] = self.event["workflow_run"]["event"] = "workflow_dispatch"
+        self.jobs[0]["conclusion"] = "skipped"
+        focused = self.job(106, "worker-maintenance-tests", "success")
+        focused["steps"] = [
+            {"name": name, "status": "completed", "conclusion": "success"}
+            for name in ("Check encrypted browser state, SOCKS5 and agent routing",
+                         "Check browser settings and shared mobile and desktop controls")
+        ]
+        self.jobs.extend([focused, self.job(107, "go-checks", "skipped"),
+                          self.job(108, "native-session-archive", "skipped")])
+        tag = self.run["head_branch"]
+        self.responses["GET", self.base + "/git/ref/tags/" + tag] = {
+            "ref": "refs/tags/" + tag,
+            "object": {"type": "commit", "sha": self.run["head_sha"]},
+        }
+        return focused
+
+    def test_browser_dispatch_requires_successful_scoped_checks_and_exact_tag(self):
+        self.browser_dispatch()
+        self.assertTrue(self.invoke())
+        for problem in ("missing", "failed", "skipped", "wrong-tag"):
+            with self.subTest(problem=problem):
+                self.setUp()
+                focused = self.browser_dispatch()
+                if problem == "missing":
+                    focused["steps"].pop()
+                elif problem == "failed":
+                    focused["steps"][0]["conclusion"] = "failure"
+                elif problem == "skipped":
+                    focused["conclusion"] = "skipped"
+                else:
+                    self.responses["GET", self.base + "/git/ref/tags/" + self.run["head_branch"]]["object"]["sha"] = "b" * 40
+                self.assert_refused()
+
+    def test_unproven_dispatch_is_refused(self):
+        self.run["event"] = self.event["workflow_run"]["event"] = "workflow_dispatch"
+        self.assert_refused()
+
     def test_expected_installer_skip_does_not_mask_other_skips_or_failures(self):
         for conclusion in ("skipped", "failure", "cancelled", "timed_out"):
             with self.subTest(conclusion=conclusion):
@@ -152,7 +191,7 @@ class ReleaseRunnerRetryTest(unittest.TestCase):
 
     def test_wrong_event_repository_workflow_tag_or_attempt_is_refused(self):
         invalid = {
-            "event": ("pull_request", "workflow_dispatch"), "name": ("CI",),
+            "event": ("pull_request", "schedule"), "name": ("CI",),
             "path": (".github/workflows/ci.yml", ".github/workflows/release.yml@main"),
             "head_branch": ("main", "v0.7.6-rc1", "v00.7.6", "v0.7.6\n", "refs/tags/v0.7.6"),
             "head_sha": ("short", "a" * 40 + "\n"),

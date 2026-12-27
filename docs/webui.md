@@ -380,6 +380,38 @@ Turn **Pan** off to drag items on the remote page. **Fit** restores the whole
 screen and **1:1** shows the original size. Zoom stays on your device, so the
 agent and other viewers keep their own view.
 
+Open the gear in the browser header for per-session browser settings. **Use
+this browser for agent work** lets Codex and Claude Code use the same managed
+browser while the panel is closed. A new coding turn starts it if needed.
+**Save login** captures all cookies (including HTTP-only session cookies)
+and local storage in the active shared browser context. Twarm encrypts the
+snapshot in private worker storage alongside the worker state file and
+automatically restores it on later browser starts. Save again to update the
+snapshot. You can also ask the agent to save the browser login using its
+`browser_save_login` tool. **Clear saved login** removes the saved snapshot; stop the browser
+to discard its current temporary context. Separately named isolated browser
+contexts have their own cookies. Expired or revoked logins can still require
+authentication. Snapshots are kept on the worker, outside project archives.
+
+To send this session's browser traffic through an SSH SOCKS5 tunnel, start
+the tunnel on the worker (or provide an endpoint reachable from the worker).
+
+```sh
+ssh -N -D 127.0.0.1:1080 ubuntu@remotehost
+```
+
+In browser settings, enter `socks5://127.0.0.1:1080` and save. This enables
+the managed browser for the agent as well as manual control. Use **Start
+interactive browser** to see it, or send the agent a prompt directly once
+the browser dependencies are installed. Each session can have a different
+proxy. Save the login and stop the browser before changing its proxy. A
+configured proxy must be reachable and accept a SOCKS5 connection; an
+unavailable proxy stops browser startup instead of silently using a direct
+connection. Stop the browser, clear the proxy and uncheck managed browsing to
+return to the agent's native browser tools. The SOCKS5 option applies to Twarm's browser
+traffic. Agent shell commands and independent tools have their own network
+configuration.
+
 For sign-ins, tell the agent which site, account and credential source it may
 use. Twarm instructs Codex and Claude Code to reuse a matching sign-in or
 complete an authorized login without asking again. The agent should verify
