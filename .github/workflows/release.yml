@@ -19,6 +19,10 @@ on:
         description: With worker_maintenance_only, prove native Claude MCP scope and run only affected tests
         type: boolean
         default: false
+      idle_verification_only:
+        description: With worker_maintenance_only, validate worker idle verification and restart lease safety
+        type: boolean
+        default: false
       recent_history_only:
         description: With worker_maintenance_only, validate the persistent recent history index and progressive history loading
         type: boolean
@@ -85,6 +89,7 @@ jobs:
       claude_mcp_only: ${{ steps.scope.outputs.claude_mcp_only }}
       worker_maintenance_only: ${{ steps.scope.outputs.worker_maintenance_only }}
       browser_persistence_only: ${{ steps.scope.outputs.browser_persistence_only }}
+      idle_verification_only: ${{ steps.scope.outputs.idle_verification_only }}
       recent_history_only: ${{ steps.scope.outputs.recent_history_only }}
       recent_history_yaml_patch: ${{ steps.scope.outputs.recent_history_yaml_patch }}
       webui_only: ${{ steps.scope.outputs.webui_only }}
@@ -112,6 +117,7 @@ jobs:
           ARCHIVE_COMPATIBILITY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.archive_compatibility_only }}
           CLAUDE_MCP_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.claude_mcp_only }}
           BROWSER_PERSISTENCE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.browser_persistence_only }}
+          IDLE_VERIFICATION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.idle_verification_only }}
           RECENT_HISTORY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.recent_history_only }}
           WORKER_MAINTENANCE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.worker_maintenance_only }}
           WEBUI_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.webui_only }}
@@ -132,7 +138,7 @@ jobs:
             exit 1
           fi
           modifiers=0
-          for modifier in "$TWARM_MIGRATION_ONLY" "$ARCHIVE_COMPATIBILITY_ONLY" "$CLAUDE_MCP_ONLY" "$BROWSER_PERSISTENCE_ONLY" "$RECENT_HISTORY_ONLY"; do
+          for modifier in "$TWARM_MIGRATION_ONLY" "$ARCHIVE_COMPATIBILITY_ONLY" "$CLAUDE_MCP_ONLY" "$BROWSER_PERSISTENCE_ONLY" "$RECENT_HISTORY_ONLY" "$IDLE_VERIFICATION_ONLY"; do
             if [[ "$modifier" == 'true' ]]; then modifiers=$((modifiers + 1)); fi
           done
           if (( modifiers > 1 )); then
@@ -161,6 +167,11 @@ jobs:
             echo 'The recent history modifier requires guarded worker maintenance mode.' >&2
             exit 1
           fi
+          if [[ "$IDLE_VERIFICATION_ONLY" == 'true' && "$WORKER_MAINTENANCE_ONLY" != 'true' ]]; then
+            echo 'The idle verification modifier requires guarded worker maintenance mode.' >&2
+            exit 1
+          fi
+          printf 'idle_verification_only=false\n' >> "$GITHUB_OUTPUT"
           printf 'recent_history_only=false\nrecent_history_yaml_patch=false\n' >> "$GITHUB_OUTPUT"
           printf 'browser_persistence_only=false\n' >> "$GITHUB_OUTPUT"
           selected=0
@@ -185,6 +196,7 @@ jobs:
             if [[ "$ARCHIVE_COMPATIBILITY_ONLY" == 'true' ]]; then scope=archive-compatibility; fi
             if [[ "$BROWSER_PERSISTENCE_ONLY" == 'true' ]]; then scope=browser-persistence; fi
             if [[ "$RECENT_HISTORY_ONLY" == 'true' ]]; then scope=recent-history; fi
+            if [[ "$IDLE_VERIFICATION_ONLY" == 'true' ]]; then scope=idle-verification; fi
             python3 scripts/check-installer-release.py --scope "$scope" --repo "$RELEASE_REPO" --tag "$RELEASE_TAG" --baseline "$BASELINE_TAG" --commit "$RELEASE_COMMIT"
             printf 'installer_only=false\nworker_maintenance_only=true\n' >> "$GITHUB_OUTPUT"
             if [[ "$TWARM_MIGRATION_ONLY" == 'true' ]]; then printf 'twarm_migration_only=true\n' >> "$GITHUB_OUTPUT"; fi
@@ -192,6 +204,7 @@ jobs:
             if [[ "$CLAUDE_MCP_ONLY" == 'true' ]]; then printf 'claude_mcp_only=true\n' >> "$GITHUB_OUTPUT"; fi
             if [[ "$ARCHIVE_COMPATIBILITY_ONLY" == 'true' ]]; then printf 'archive_compatibility_only=true\n' >> "$GITHUB_OUTPUT"; fi
             if [[ "$BROWSER_PERSISTENCE_ONLY" == 'true' ]]; then printf 'browser_persistence_only=true\n' >> "$GITHUB_OUTPUT"; fi
+            if [[ "$IDLE_VERIFICATION_ONLY" == 'true' ]]; then printf 'idle_verification_only=true\n' >> "$GITHUB_OUTPUT"; fi
             if [[ "$RECENT_HISTORY_ONLY" == 'true' ]]; then
               printf 'recent_history_only=true\n' >> "$GITHUB_OUTPUT"
               if ! git diff --quiet "$BASELINE_TAG" "$RELEASE_COMMIT" -- package.json; then
@@ -475,12 +488,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_ci_installer_release.py
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
       - name: Check Claude startup, cancellation and native lifecycle
-        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true'
+        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true' && needs.release-mode.outputs.idle_verification_only != 'true'
         run: |
           go vet ./internal/claudeadapter ./internal/workerrestart ./internal/worker ./internal/registry ./internal/gateway ./internal/admin ./internal/protocol ./internal/telegramcommands ./cmd/claude-worker ./cmd/codex-worker
           go test -race ./internal/claudeadapter ./internal/workerrestart ./internal/protocol ./internal/telegramcommands ./cmd/claude-worker ./cmd/codex-worker -count=1
       - name: Check durable worker routing and restart authorization
-        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true'
+        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true' && needs.release-mode.outputs.idle_verification_only != 'true'
         run: |
           go test -race ./internal/worker -run 'Test(Agent|Store|WorkerRestart|ClaudeWorkerIntegration|WebUICommandIsTypedScopedAndNeverReplayed)' -count=1
           go test -race ./internal/registry -run 'Test(TelegramWorkerRestart|WebUIWorkerRestart)' -count=1
@@ -497,6 +510,12 @@ jobs:
         run: |
           go vet ./internal/worker ./internal/codexadapter ./internal/admin
           go test -race ./internal/worker ./internal/codexadapter ./internal/admin -run 'Test.*(WebUIRecentHistory|WebUIHistory|WebUIActivePreview|WebUIObserver|WebUITool|Transcript|WebUIItemPages|NativeHistoryRecovery|StoreReopen|ArchiveVisibility|ArchiveDiscovered|DeleteSession)' -count=1 -timeout=5m
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_ci_release_runner_retry.py
+      - name: Check extended idle verification and restart lease safety
+        if: needs.release-mode.outputs.idle_verification_only == 'true'
+        run: |
+          go vet ./internal/worker ./internal/releasemanager ./internal/workerupdate ./cmd/codex-worker ./cmd/claude-worker
+          go test -race ./internal/worker ./internal/releasemanager ./internal/workerupdate ./cmd/codex-worker ./cmd/claude-worker -run 'Test.*(Update|WorkerRestart)' -count=1 -timeout=8m
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_ci_release_runner_retry.py
       - name: Check Claude MCP controls and lifecycle
         if: needs.release-mode.outputs.claude_mcp_only == 'true'
@@ -525,9 +544,11 @@ jobs:
           go test -race ./internal/gateway -run 'Test(Telegram.*(ProfilePhoto|Image)|DefaultBotProfile)' -count=1
           go test -race ./internal/claudeadapter -run 'Test.*Artifact' -count=1
       - run: npm ci
+        if: needs.release-mode.outputs.idle_verification_only != 'true'
       - run: npx playwright install --with-deps chromium
+        if: needs.release-mode.outputs.idle_verification_only != 'true'
       - name: Check browser confirmation and session isolation
-        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true'
+        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true' && needs.release-mode.outputs.idle_verification_only != 'true'
         run: |
           node scripts/test-webui-worker-restart.cjs
           node scripts/test-webui.cjs

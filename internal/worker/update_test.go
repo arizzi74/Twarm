@@ -437,3 +437,74 @@ func TestUpdatePreparationRefusesPendingApprovalMailbox(t *testing.T) {
 		t.Fatal("pending approval allowed update")
 	}
 }
+
+func TestUpdateControlAllowsSlowNativeVerification(t *testing.T) {
+	a, _, server, cleanup := testAgent(t)
+	defer cleanup()
+	a.cfg.StateFile = filepath.Join(t.TempDir(), "worker.db")
+	// Exceeds both previous deadlines. An otherwise idle worker must prepare
+	// a lease rather than defer forever on a long native history lookup.
+	server.SetResponseDelay("thread/loaded/list", 11*time.Second)
+	stop, err := a.startUpdateControl(a.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	lease, err := RequestUpdate(ctx, a.cfg, "prepare", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease == nil || time.Until(lease.ExpiresAt) < time.Minute {
+		t.Fatal("slow verification consumed the restart lease")
+	}
+	if _, err := RequestUpdate(ctx, a.cfg, "abort", lease.Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdateControlCancellationReopensAdmission(t *testing.T) {
+	a, _, server, cleanup := testAgent(t)
+	defer cleanup()
+	a.cfg.StateFile = filepath.Join(t.TempDir(), "worker.db")
+	server.SetResponseDelay("thread/loaded/list", 2*time.Second)
+	stop, err := a.startUpdateControl(a.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := RequestUpdate(ctx, a.cfg, "prepare", ""); done <- err }()
+	waitFor(t, func() bool { return hasCall(server.Calls(), "thread/loaded/list") })
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled updater received a lease")
+	}
+	waitFor(t, func() bool {
+		if !a.updateMu.TryLock() {
+			return false
+		}
+		defer a.updateMu.Unlock()
+		return a.update == nil
+	})
+}
+
+func TestUpdatePreparationRejectsKnownActiveWorkBeforeNativeHistory(t *testing.T) {
+	a, runtime, server, cleanup := testAgent(t)
+	defer cleanup()
+	installSession(a, runtime, "known-active", "active-turn")
+	before := countCall(server.Calls(), "thread/loaded/list")
+	if _, err := a.prepareUpdate(t.Context(), time.Minute); err == nil {
+		t.Fatal("active session permitted update")
+	}
+	if countCall(server.Calls(), "thread/loaded/list") != before {
+		t.Fatal("known active turn triggered native history verification")
+	}
+	if !a.updateMu.TryLock() {
+		t.Fatal("rejected update left admission locked")
+	}
+	a.updateMu.Unlock()
+}

@@ -150,6 +150,15 @@ class ReleaseRunnerRetryTest(unittest.TestCase):
         focused["steps"][1]["conclusion"] = "failure"
         self.assert_refused()
 
+    def test_idle_verification_dispatch_requires_both_scoped_steps(self):
+        focused = self.browser_dispatch()
+        focused["steps"][0]["name"] = "Check scope proof and release gates"
+        focused["steps"][1]["name"] = "Check extended idle verification and restart lease safety"
+        self.assertTrue(self.invoke())
+        self.calls.clear()
+        focused["steps"][1]["conclusion"] = "failure"
+        self.assert_refused()
+
     def test_unproven_dispatch_is_refused(self):
         self.run["event"] = self.event["workflow_run"]["event"] = "workflow_dispatch"
         self.assert_refused()

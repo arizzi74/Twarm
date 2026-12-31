@@ -191,6 +191,17 @@ class InstallerReleaseScopeTest(unittest.TestCase):
             with self.assertRaises(POLICY.ScopeError):
                 self.validate(scope="worker-maintenance")
 
+    def test_idle_verification_scope_refuses_unrelated_changes(self):
+        changed = POLICY.IDLE_VERIFICATION_ALLOWED | {f"docs/releases/{self.tag}.md"}
+        self.target(changed)
+        self.assertEqual(self.validate(scope="idle-verification"), changed)
+        for name in ("internal/audio/audio.go", "go.mod", "package-lock.json", "internal/worker/agent.go", ".github/workflows/security.yml"):
+            with self.subTest(path=name):
+                self.setUp()
+                self.target(("internal/worker/update.go", name))
+                with self.assertRaises(POLICY.ScopeError):
+                    self.validate(scope="idle-verification")
+
     def test_recent_history_scope_refuses_unrelated_changes(self):
         changed = POLICY.RECENT_HISTORY_ALLOWED | {f"docs/releases/{self.tag}.md"}
         self.target(changed)
@@ -338,6 +349,7 @@ class InstallerReleaseWorkflowTest(unittest.TestCase):
             "webui": ("webui_only", {"webui-tests"}),
             "worker-maintenance": ("worker_maintenance_only", {"worker-maintenance-tests"}),
             "browser-persistence": (("worker_maintenance_only", "browser_persistence_only"), {"worker-maintenance-tests"}),
+            "idle-verification": (("worker_maintenance_only", "idle_verification_only"), {"worker-maintenance-tests"}),
             "recent-history": (("worker_maintenance_only", "recent_history_only"), {"worker-maintenance-tests"}),
             "twarm-cutover": (("worker_maintenance_only", "twarm_migration_only", "twarm_cutover_only"), {"worker-maintenance-tests"}),
             "twarm-migration": (("worker_maintenance_only", "twarm_migration_only"), {"worker-maintenance-tests"}),
@@ -519,6 +531,17 @@ class InstallerReleaseWorkflowTest(unittest.TestCase):
         launcher = (ROOT / ".github/workflows/installer-release-launch.yml").read_text()
         self.assertIn("'worker_maintenance_only': True, 'recent_history_only': True", launcher)
         self.assertIn("release/history-v", launcher)
+
+    def test_idle_verification_modifier_runs_only_affected_checks(self):
+        text = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("then scope=idle-verification", text)
+        job = text.split("  worker-maintenance-tests:\n", 1)[1].split("  package:\n", 1)[0]
+        self.assertEqual(job.count("needs.release-mode.outputs.idle_verification_only != 'true'"), 5)
+        self.assertEqual(job.count("needs.release-mode.outputs.idle_verification_only == 'true'"), 1)
+        self.assertIn("Test.*(Update|WorkerRestart)", job)
+        launcher = (ROOT / ".github/workflows/installer-release-launch.yml").read_text()
+        self.assertIn("'worker_maintenance_only': True, 'idle_verification_only': True", launcher)
+        self.assertIn("release/idle-v", launcher)
 
     def test_native_smoke_defaults_and_cache_admission_stay_strict(self):
         for name in ("native-whisper", "native-speech"):

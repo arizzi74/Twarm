@@ -405,6 +405,19 @@ RECENT_HISTORY_ALLOWED = frozenset({
 })
 
 
+IDLE_VERIFICATION_ALLOWED = frozenset({
+    ".github/workflows/installer-release-launch.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/retry-release-runners.yml",
+    "internal/buildinfo/version.go",
+    "internal/worker/update.go",
+    "internal/worker/update_test.go",
+    "scripts/check-installer-release.py",
+    "scripts/test_ci_installer_release.py",
+    "scripts/test_ci_release_runner_retry.py",
+})
+
+
 RECENT_HISTORY_YAML_PATCH = frozenset({
     "package.json",
     "package-lock.json",
@@ -471,7 +484,7 @@ def git(*arguments, root=ROOT):
 
 
 def validate(tag, baseline, commit, latest, root=ROOT, scope="installer"):
-    if scope not in ("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence", "recent-history"):
+    if scope not in ("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence", "recent-history", "idle-verification"):
         raise ScopeError("Unknown focused release scope")
     target = STABLE.fullmatch(tag)
     previous = STABLE.fullmatch(baseline)
@@ -490,7 +503,7 @@ def validate(tag, baseline, commit, latest, root=ROOT, scope="installer"):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     names = git("diff", "--name-only", "--no-renames", "-z", base, commit, "--", root=root).split(b"\0")
     changed = {name.decode("utf-8", errors="strict") for name in names if name}
-    allowed = {"installer": ALLOWED, "claude-compaction": COMPACTION_ALLOWED, "claude-usage": USAGE_ALLOWED, "claude-skills": SKILLS_ALLOWED, "claude-skills-ui": SKILLS_UI_ALLOWED, "webui-questions": QUESTIONS_ALLOWED, "webui": WEBUI_ALLOWED, "worker-maintenance": WORKER_MAINTENANCE_ALLOWED, "claude-mcp": CLAUDE_MCP_ALLOWED, "archive-compatibility": ARCHIVE_COMPATIBILITY_ALLOWED, "twarm-migration": TWARM_MIGRATION_ALLOWED, "twarm-cutover": TWARM_CUTOVER_ALLOWED, "browser-persistence": BROWSER_PERSISTENCE_ALLOWED, "recent-history": RECENT_HISTORY_ALLOWED}[scope] | {f"docs/releases/{tag}.md"}
+    allowed = {"installer": ALLOWED, "claude-compaction": COMPACTION_ALLOWED, "claude-usage": USAGE_ALLOWED, "claude-skills": SKILLS_ALLOWED, "claude-skills-ui": SKILLS_UI_ALLOWED, "webui-questions": QUESTIONS_ALLOWED, "webui": WEBUI_ALLOWED, "worker-maintenance": WORKER_MAINTENANCE_ALLOWED, "claude-mcp": CLAUDE_MCP_ALLOWED, "archive-compatibility": ARCHIVE_COMPATIBILITY_ALLOWED, "twarm-migration": TWARM_MIGRATION_ALLOWED, "twarm-cutover": TWARM_CUTOVER_ALLOWED, "browser-persistence": BROWSER_PERSISTENCE_ALLOWED, "recent-history": RECENT_HISTORY_ALLOWED, "idle-verification": IDLE_VERIFICATION_ALLOWED}[scope] | {f"docs/releases/{tag}.md"}
     if scope == "recent-history" and changed & RECENT_HISTORY_YAML_PATCH:
         verify_recent_history_yaml_patch(base, commit, changed, root)
         allowed |= RECENT_HISTORY_YAML_PATCH
@@ -521,7 +534,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("repo", "tag", "baseline", "commit"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--scope", choices=("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence", "recent-history"), default="installer")
+    parser.add_argument("--scope", choices=("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence", "recent-history", "idle-verification"), default="installer")
     args = parser.parse_args()
     try:
         changed = validate(args.tag, args.baseline, args.commit, latest_release(args.repo), scope=args.scope)

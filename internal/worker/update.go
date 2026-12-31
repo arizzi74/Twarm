@@ -20,7 +20,12 @@ import (
 	"github.com/iaia/telegramgw/internal/workerupdate"
 )
 
-const updateLeaseDuration = 120 * time.Second
+const (
+	updateLeaseDuration           = 120 * time.Second
+	updateIdleVerificationTimeout = 60 * time.Second
+	updatePrepareSocketTimeout    = 70 * time.Second
+	updateAbortSocketTimeout      = 10 * time.Second
+)
 
 var ErrUpdatePrepared = errors.New("worker update: command admission is temporarily paused")
 
@@ -68,7 +73,11 @@ func updateControlPath(stateFile string) string {
 // RequestUpdate sends a maintenance request to the live worker over its private
 // Unix socket; it never opens the worker's exclusively owned state database.
 func RequestUpdate(ctx context.Context, cfg config.WorkerConfig, action, token string) (*UpdateLease, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	timeout := updateAbortSocketTimeout
+	if action == "prepare" {
+		timeout = updatePrepareSocketTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if len(updateControlPath(cfg.StateFile)) > 100 {
 		return nil, errors.New("worker update: state directory path is too long for a private control socket")
@@ -78,6 +87,8 @@ func RequestUpdate(ctx context.Context, cfg config.WorkerConfig, action, token s
 		return nil, errors.New("worker update coordination unavailable; the running worker must support update prepare")
 	}
 	defer connection.Close()
+	stopConnection := context.AfterFunc(ctx, func() { _ = connection.Close() })
+	defer stopConnection()
 	deadline, _ := ctx.Deadline()
 	_ = connection.SetDeadline(deadline)
 	if err := json.NewEncoder(connection).Encode(updateRequest{Action: action, WorkerID: cfg.WorkerID, Token: token}); err != nil {
@@ -145,9 +156,8 @@ func (a *Agent) startUpdateControl(ctx context.Context) (func(), error) {
 				defer group.Done()
 				defer connection.Close()
 				defer func() { mu.Lock(); delete(connections, connection); mu.Unlock() }()
-				_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
-				requestCtx, stop := context.WithTimeout(run, 5*time.Second)
-				defer stop()
+				// Bound admission and decoding separately from native idle verification.
+				_ = connection.SetDeadline(time.Now().Add(updateAbortSocketTimeout))
 				var request updateRequest
 				response := updateResponse{}
 				if err := json.NewDecoder(io.LimitReader(connection, 8192)).Decode(&request); err != nil {
@@ -157,7 +167,17 @@ func (a *Agent) startUpdateControl(ctx context.Context) (func(), error) {
 				} else {
 					switch request.Action {
 					case "prepare":
+						_ = connection.SetDeadline(time.Now().Add(updatePrepareSocketTimeout))
+						requestCtx, stop := context.WithTimeout(run, updateIdleVerificationTimeout)
+						// No more input is expected for a prepare request. A peer
+						// that closes early must cancel the verification too.
+						go func() {
+							var extra [1]byte
+							_, _ = connection.Read(extra[:])
+							stop()
+						}()
 						lease, err := a.prepareUpdate(requestCtx, updateLeaseDuration)
+						stop()
 						if err != nil {
 							response.Error = err.Error()
 						} else {
@@ -173,7 +193,11 @@ func (a *Agent) startUpdateControl(ctx context.Context) (func(), error) {
 						response.Error = "worker update: invalid action"
 					}
 				}
-				_ = json.NewEncoder(connection).Encode(response)
+				if err := json.NewEncoder(connection).Encode(response); err != nil && response.Lease != nil {
+					// A disconnected updater cannot use the reservation. Release
+					// admission immediately instead of waiting for lease expiry.
+					_ = a.abortUpdate(response.Lease.Token)
+				}
 			}()
 		}
 	}()
@@ -251,33 +275,22 @@ func (a *Agent) prepareUpdate(ctx context.Context, ttl time.Duration) (UpdateLea
 		}
 	}
 	a.manager.mu.RUnlock()
+	// Queued or executing gateway work can reject an update immediately. This
+	// avoids expensive native history queries during a known active turn.
+	if err := a.store.checkUpdateIdle(); err != nil {
+		return UpdateLease{}, err
+	}
+	if err := a.checkWorkerActorsIdle(ctx); err != nil {
+		return UpdateLease{}, err
+	}
 	// Ask live app servers as well as worker actors. Native CLI turns may belong
 	// to loaded threads outside the gateway's workspace discovery allowlist.
 	recoveryProofs, err := a.manager.verifyUpdateIdleWithRecovery(ctx, checks)
 	if err != nil {
 		return UpdateLease{}, err
 	}
-	a.mu.RLock()
-	actors := make([]*sessionActor, 0, len(a.sessions))
-	for _, actor := range a.sessions {
-		actors = append(actors, actor)
-	}
-	a.mu.RUnlock()
-	for _, actor := range actors {
-		reply := make(chan bool, 1)
-		select {
-		case actor.updateChecks <- reply:
-		case <-ctx.Done():
-			return UpdateLease{}, errors.New("worker update: session is busy")
-		}
-		select {
-		case idle := <-reply:
-			if !idle {
-				return UpdateLease{}, errors.New("worker update: session has active or queued work")
-			}
-		case <-ctx.Done():
-			return UpdateLease{}, errors.New("worker update: session is busy")
-		}
+	if err := a.checkWorkerActorsIdle(ctx); err != nil {
+		return UpdateLease{}, err
 	}
 	if err := a.store.checkUpdateIdle(); err != nil {
 		return UpdateLease{}, err
@@ -300,12 +313,41 @@ func (a *Agent) prepareUpdate(ctx context.Context, ttl time.Duration) (UpdateLea
 	if err := a.manager.verifyClaudeUpdateIdle(); err != nil {
 		return UpdateLease{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return UpdateLease{}, err
+	}
 	lease := UpdateLease{WorkerID: a.cfg.WorkerID, PID: os.Getpid(), Token: uuid.NewString(), ExpiresAt: time.Now().UTC().Add(ttl)}
 	a.update = &updateState{lease: lease, proxies: proxies}
 	a.update.timer = time.AfterFunc(ttl, func() { _ = a.abortUpdate(lease.Token) })
 	held = false
 	return lease, nil
 }
+func (a *Agent) checkWorkerActorsIdle(ctx context.Context) error {
+	a.mu.RLock()
+	actors := make([]*sessionActor, 0, len(a.sessions))
+	for _, actor := range a.sessions {
+		actors = append(actors, actor)
+	}
+	a.mu.RUnlock()
+	for _, actor := range actors {
+		reply := make(chan bool, 1)
+		select {
+		case actor.updateChecks <- reply:
+		case <-ctx.Done():
+			return errors.New("worker update: session is busy")
+		}
+		select {
+		case idle := <-reply:
+			if !idle {
+				return errors.New("worker update: session has active or queued work")
+			}
+		case <-ctx.Done():
+			return errors.New("worker update: session is busy")
+		}
+	}
+	return nil
+}
+
 func (a *Agent) abortUpdate(token string) error {
 	a.updateMu.Lock()
 	defer a.updateMu.Unlock()
