@@ -154,6 +154,7 @@ class ReleaseRunnerRetryTest(unittest.TestCase):
         focused = self.browser_dispatch()
         focused["steps"][0]["name"] = "Check scope proof and release gates"
         focused["steps"][1]["name"] = "Check extended idle verification and restart lease safety"
+        focused["steps"].append({"name": "Check bounded history paging and reading position", "status": "completed", "conclusion": "success"})
         self.assertTrue(self.invoke())
         self.calls.clear()
         focused["steps"][1]["conclusion"] = "failure"

@@ -69,7 +69,7 @@
   }
   state.user = {};
   let commandUI = null, notificationUI = null, voiceUI = null, sessionAuth = null, rawView = false, gatewayCommandAbort = null;
-  let authRestore = null, restoringPosition = false, uncertainSend = false;
+  let authRestore = null, uncertainSend = false;
   let draftRecovery = null, recoveredDrafts = null, draftSaveTimer = null, draftDirty = false;
   const uncertainDrafts = new Set();
   let sessionInventoryAbort = null, sessionInventoryEpoch = 0, authRotationPending = false;
@@ -2413,26 +2413,23 @@
   async function restoreAuthPosition(generation) {
     if (!authRestore || authRestore.id !== state.selected?.session_id) return;
     const position = authRestore; authRestore = null;
-    restoringPosition = true;
-    try {
-      if (position.bottom) { jump(); settleBottom(); }
-      else {
-        followLatest = false;
-        const findAnchor = () => [...$('messages').children].find(item => item.dataset.itemId === position.anchor);
-        // Keep only an item ID and geometry while locked. Load the same pages
-        // again after authentication; no transcript is retained in storage.
-        let pages = Math.ceil(position.count / 20);
-        while (!findAnchor() && state.cursor && pages-- > 0 && generation === state.generation) {
-          const cursor = state.cursor; await loadOlder(); if (cursor === state.cursor) break;
-        }
-        if (generation !== state.generation) return;
-        const anchor = findAnchor(), scroller = $('transcript');
-        scroller.scrollTop = anchor ? scroller.scrollTop + anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - position.offset : position.top;
-        $('jump-latest').hidden = atBottom();
+    if (position.bottom) { jump(); settleBottom(); }
+    else {
+      followLatest = false;
+      const findAnchor = () => [...$('messages').children].find(item => item.dataset.itemId === position.anchor);
+      // Keep only an item ID and geometry while locked. Load the same pages
+      // again after authentication; no transcript is retained in storage.
+      let pages = Math.ceil(position.count / 20);
+      while (!findAnchor() && state.cursor && pages-- > 0 && generation === state.generation) {
+        const cursor = state.cursor; await loadOlder(); if (cursor === state.cursor) break;
       }
-      if (uncertainSend) { notice('A previous send may have reached ' + agentLabel() + '. Check the conversation before sending it again. Nothing was resent.'); uncertainSend = false; }
-      window.dispatchEvent(new CustomEvent('codex-auth-restored', { detail: { sessionId: state.selected.session_id } }));
-    } finally { restoringPosition = false; }
+      if (generation !== state.generation) return;
+      const anchor = findAnchor(), scroller = $('transcript');
+      scroller.scrollTop = anchor ? scroller.scrollTop + anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - position.offset : position.top;
+      $('jump-latest').hidden = atBottom();
+    }
+    if (uncertainSend) { notice('A previous send may have reached ' + agentLabel() + '. Check the conversation before sending it again. Nothing was resent.'); uncertainSend = false; }
+    window.dispatchEvent(new CustomEvent('codex-auth-restored', { detail: { sessionId: state.selected.session_id } }));
   }
   function sessionConnectionReady() {
     if (!state.connected || state.loading || !state.selected) return;
@@ -3656,7 +3653,7 @@
   function prependHistoryPage(result, generation) {
     const scroller = $('transcript'), bottom = followLatest, top = scroller.scrollTop, previousHeight = scroller.scrollHeight;
     const anchor = [...$('messages').children].find(item => item.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top);
-    const anchorID = anchor?.dataset.itemId, anchorOffset = anchor?.getBoundingClientRect().top;
+    const anchorID = anchor?.dataset.itemId, anchorOffset = anchor && anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     // Native events received during this request own existing items. A saved
     // page may add older entries, but cannot replace a newer live item.
     const previous = state.items; state.items = new Map();
@@ -3668,7 +3665,7 @@
     if (bottom) { jump(); settleBottom(); }
     else {
       const restored = [...$('messages').children].find(item => item.dataset.itemId === anchorID);
-      scroller.scrollTop = restored && anchorOffset !== undefined ? top + restored.getBoundingClientRect().top - anchorOffset : top + scroller.scrollHeight - previousHeight;
+      scroller.scrollTop = restored && anchorOffset !== undefined ? scroller.scrollTop + restored.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchorOffset : top + scroller.scrollHeight - previousHeight;
     }
     requestAnimationFrame(() => requestAnimationFrame(() => { if (generation === state.generation) suppressHistoryScroll = false; }));
   }
@@ -3730,11 +3727,30 @@
     $('older').disabled = true;
     try {
       const threadId = state.selected.codex_thread_id;
-      const result = await rpc('thread/items/list', { threadId, cursor: state.cursor, limit: 20, sortDirection: 'desc' }, 60000);
-      if (generation !== state.generation) return;
-      // The user can keep reading while the page is in flight. Anchor at the
-      // current position, not where the request originally started.
-      prependHistoryPage(result, generation);
+      const entries = new Map(), visited = new Set();
+      let cursor = state.cursor;
+      const deadline = performance.now() + 60000;
+      // Native responses can be short because of their byte limit. Collect
+      // one logical page of unique items before changing the transcript.
+      for (let pages = 0; cursor && entries.size < 20 && pages < 20 && performance.now() < deadline; pages++) {
+        visited.add(cursor);
+        const limit = 20 - entries.size;
+        const result = await rpc('thread/items/list', { threadId, cursor, limit, sortDirection: 'desc' }, Math.max(1, deadline - performance.now()));
+        if (generation !== state.generation || !state.connected) return;
+        const fresh = new Map();
+        for (const entry of result.data || []) {
+          const id = entry.item?.id;
+          if (id && entry.turnId && !state.items.has(id) && !entries.has(id)) fresh.set(id, entry);
+        }
+        if (fresh.size > limit) throw new Error('The saved history page exceeded its requested size. Reload recent messages.');
+        for (const [id, entry] of fresh) entries.set(id, entry);
+        const next = result.nextCursor || null;
+        cursor = visited.has(next) ? null : next;
+      }
+      // Use the reader's current position after the final response, including
+      // any scrolling or live activity that happened during the request.
+      followLatest = false;
+      prependHistoryPage({ data: [...entries.values()], nextCursor: cursor }, generation);
       fillTurnMetadata(generation).catch(() => { /* Historical dates do not gate reading the page. */ });
       recoverNotice('history');
       if ($('reconnect').textContent === 'Reload recent messages') $('reconnect').hidden = true;
@@ -4049,7 +4065,6 @@
       else if (movingUp && sameLayout && $('command-panel').hidden) followLatest = false;
     }
     if (atBottom()) $('jump-latest').hidden = true;
-    if (movingUp && top <= 64 && !suppressHistoryScroll && !restoringPosition) loadOlder();
   }, { passive: true });
   $('transcript').addEventListener('wheel', event => { if (event.deltaY < 0) followLatest = false; }, { passive: true });
   $('transcript').addEventListener('keydown', event => { if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) followLatest = false; });

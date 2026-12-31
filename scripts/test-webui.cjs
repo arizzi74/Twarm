@@ -2686,35 +2686,12 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     assert.ok(await page.evaluate(() => window.testSent.some(frame => frame.method === 'gateway/answer' && frame.params.approvalId === 'approval-replacement-c' && frame.params.result.answers['question-c'].answers[0] === 'Recovered from the worker snapshot.')), 'The replacement question outside the visible history is answered through the worker');
     assert.equal(await page.locator('#messages article:not([data-item-id^="question-answer-"])').count(), 20, 'Closing the question panel does not automatically fetch older history');
     for (const count of [40, 60]) {
-      // Use a real reader gesture. Assigning scrollTop alone after the question
-      // panel collapses can race its layout-driven bottom-follow animation and
-      // never represents the synchronous wheel/key/touch intent in the UI.
-      // Hold the reply so the anchor is captured before a fast mock can prepend.
+      // Show the history marker and wait for the explicitly requested page.
       await page.evaluate(() => { window.testHoldOlderItems = true; });
-      await page.locator('#transcript').focus();
-      await page.locator('#transcript').evaluate(scroller => {
-        window.historyHomeScrollEnd = null;
-        const home = event => {
-          if (event.key !== 'Home') return;
-          scroller.removeEventListener('keydown', home);
-          const ended = () => {
-            if (scroller.scrollTop !== 0) return;
-            window.historyHomeScrollEnd = { top: scroller.scrollTop };
-            scroller.removeEventListener('scrollend', ended);
-          };
-          scroller.addEventListener('scrollend', ended);
-        };
-        scroller.addEventListener('keydown', home);
-      });
-      await page.keyboard.press('Home');
+      await page.locator('#older').click();
       await page.waitForFunction(() => Boolean(window.testSockets.at(-1).heldOlderItems)).catch(async error => {
         await historyDiagnostics(count); throw error;
       });
-      // The real Home gesture above must trigger the request. Finish its
-      // native compositor scroll before measuring the anchor: browser keyboard
-      // scrolling is not controlled by Playwright's mocked animation clock.
-      // Record scrollend even if it arrives before the held request is observed.
-      await page.waitForFunction(() => window.historyHomeScrollEnd?.top === 0).catch(async error => { await historyDiagnostics(count); throw error; });
       // Capture and release in the same browser task so the expected anchor
       // cannot become stale before the reply.
       const capturedScrollTop = await page.locator('#transcript').evaluate(scroller => {
@@ -2729,7 +2706,7 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
       });
       assert.equal(capturedScrollTop, 0, 'The history anchor is captured at the top before the held reply');
       await waitHistoryCount(count);
-      assert.deepEqual(await historyIDs(), Array.from({ length: count }, (_, index) => 'history-' + (index + 85 - count)), 'Scrolling to the top adds exactly 20 older items without reordering or duplicates');
+      assert.deepEqual(await historyIDs(), Array.from({ length: count }, (_, index) => 'history-' + (index + 85 - count)), 'The history marker adds exactly 20 older items without reordering or duplicates');
       const drift = await page.evaluate(() => document.querySelector('[data-item-id="' + window.historyAnchor.id + '"]').getBoundingClientRect().top - window.historyAnchor.top);
       assert.ok(Math.abs(drift) < 3, 'Prepending older history preserves the reading anchor instead of jumping: ' + drift);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -2737,7 +2714,7 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     // The reader can move away from the top while an older page is in flight.
     // Preserve the latest visible anchor, not the position at request time.
     await page.evaluate(() => { window.testHoldOlderItems = true; });
-    await page.locator('#transcript').evaluate(scroller => { scroller.scrollTop = 0; });
+    await page.locator('#older').click();
     await page.waitForFunction(() => Boolean(window.testSockets.at(-1).heldOlderItems));
     await page.locator('#transcript').evaluate(scroller => {
       scroller.scrollTop = Math.floor(scroller.scrollHeight / 2);
@@ -2750,7 +2727,7 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     assert.ok(Math.abs(movingDrift) < 3, 'A delayed page preserves the reader’s latest anchor after scrolling away: ' + movingDrift);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.evaluate(() => { window.oldHistoryHandler = window.testSockets.at(-1).onmessage; });
-    await page.locator('#transcript').evaluate(scroller => { scroller.scrollTop = 0; });
+    await page.locator('#older').click();
     await page.waitForFunction(() => Boolean(window.testSockets.at(-1).heldOlderItems));
     await page.evaluate(() => { window.oldHistoryReply = window.testSockets.at(-1).heldOlderItems; });
     await page.setViewportSize({ width: 1440, height: 2200 });
@@ -2769,8 +2746,6 @@ itemTimes['timestamp-older-completed'] = { startedAtMs: null, completedAtMs: tim
     await page.getByRole('button', { name: 'Reload recent messages', exact: true }).waitFor();
     assert.match(await page.locator('#notice').textContent(), /Saved history cursor expired/, 'A failed older-history read explains the failed operation');
     assert.equal(await page.locator('#prompt').inputValue(), 'Selected session remains usable after pagination.', 'A history failure preserves the prompt draft');
-    // Scrolling a short page to expose this button can itself finish pagination
-    // before Playwright clicks it. Exercise the retry handler directly here.
     await page.locator('#older').evaluate(button => button.click());
     await page.waitForFunction(() => document.querySelectorAll('#messages article:not([data-item-id^="question-answer-"])').length === 22);
     assert.equal(await page.locator('#notice').isHidden(), true, 'A successful older-history retry removes its recovered error banner');

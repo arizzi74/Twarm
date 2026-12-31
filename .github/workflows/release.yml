@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       idle_verification_only:
-        description: With worker_maintenance_only, validate worker idle verification and restart lease safety
+        description: With worker_maintenance_only, validate worker idle verification, restart lease safety and bounded history pagination
         type: boolean
         default: false
       recent_history_only:
@@ -171,9 +171,7 @@ jobs:
             echo 'The idle verification modifier requires guarded worker maintenance mode.' >&2
             exit 1
           fi
-          printf 'idle_verification_only=false\n' >> "$GITHUB_OUTPUT"
-          printf 'recent_history_only=false\nrecent_history_yaml_patch=false\n' >> "$GITHUB_OUTPUT"
-          printf 'browser_persistence_only=false\n' >> "$GITHUB_OUTPUT"
+          printf 'idle_verification_only=false\nrecent_history_only=false\nrecent_history_yaml_patch=false\nbrowser_persistence_only=false\n' >> "$GITHUB_OUTPUT"
           selected=0
           for mode in "$INSTALLER_ONLY" "$CLAUDE_COMPACTION_ONLY" "$CLAUDE_USAGE_ONLY" "$CLAUDE_SKILLS_ONLY" "$WEBUI_QUESTIONS_ONLY" "$WEBUI_ONLY" "$WORKER_MAINTENANCE_ONLY"; do
             if [[ "$mode" == 'true' ]]; then selected=$((selected + 1)); fi
@@ -544,9 +542,12 @@ jobs:
           go test -race ./internal/gateway -run 'Test(Telegram.*(ProfilePhoto|Image)|DefaultBotProfile)' -count=1
           go test -race ./internal/claudeadapter -run 'Test.*Artifact' -count=1
       - run: npm ci
-        if: needs.release-mode.outputs.idle_verification_only != 'true'
       - run: npx playwright install --with-deps chromium
-        if: needs.release-mode.outputs.idle_verification_only != 'true'
+      - name: Check bounded history paging and reading position
+        if: needs.release-mode.outputs.idle_verification_only == 'true'
+        run: |
+          node scripts/test-webui-progressive-history.cjs
+          node scripts/test-webui-auth.cjs
       - name: Check browser confirmation and session isolation
         if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true' && needs.release-mode.outputs.idle_verification_only != 'true'
         run: |

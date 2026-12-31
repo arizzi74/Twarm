@@ -135,12 +135,9 @@ const selected = { session_id: sessionID, codex_thread_id: 'thread', worker_name
     assert.equal(finishCount, 0, 'Cancelling a passkey does not renew authentication');
     assert.equal(await page.locator('#prompt').inputValue(), 'An unsent private draft');
     await page.waitForFunction(() => document.querySelectorAll('#messages article').length === 20 && !document.querySelector('#older').hidden && !document.querySelector('#older').disabled);
-    // Scrolling an offscreen history button into view already loads a page.
-    // Use the reader's upward wheel action so click retries cannot page twice.
-    await page.locator('#transcript').hover();
-    await page.mouse.wheel(0, -await page.locator('#transcript').evaluate(element => element.scrollHeight));
+    await page.locator('#older').click();
     await page.waitForFunction(() => document.querySelectorAll('#messages article').length === 40);
-    assert.deepEqual(await page.evaluate(() => window.authFrames.filter(frame => frame.method === 'thread/items/list' && frame.params.cursor).map(frame => frame.params.cursor)), ['20'], 'Upward history navigation loads exactly one earlier page');
+    assert.deepEqual(await page.evaluate(() => window.authFrames.filter(frame => frame.method === 'thread/items/list' && frame.params.cursor).map(frame => frame.params.cursor)), ['20'], 'An explicit history request loads exactly one earlier page');
     await page.evaluate(() => { const view = document.querySelector('#transcript'); view.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 })); view.scrollTop = 1600; });
     const before = await anchor(page);
     finishFails = true;

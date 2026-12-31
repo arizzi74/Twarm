@@ -181,7 +181,8 @@ jobs:
                       {"Check durable recent history, native pagination and scoped cleanup",
                        "Check progressive history, cached startup and lazy tool expansion"},
                       {"Check scope proof and release gates",
-                       "Check extended idle verification and restart lease safety"},
+                       "Check extended idle verification and restart lease safety",
+                       "Check bounded history paging and reading position"},
                   )
                   if len(focused) != 1 or focused[0].get("conclusion") != "success":
                       return False

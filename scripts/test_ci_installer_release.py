@@ -536,9 +536,11 @@ class InstallerReleaseWorkflowTest(unittest.TestCase):
         text = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("then scope=idle-verification", text)
         job = text.split("  worker-maintenance-tests:\n", 1)[1].split("  package:\n", 1)[0]
-        self.assertEqual(job.count("needs.release-mode.outputs.idle_verification_only != 'true'"), 5)
-        self.assertEqual(job.count("needs.release-mode.outputs.idle_verification_only == 'true'"), 1)
+        self.assertEqual(job.count("needs.release-mode.outputs.idle_verification_only != 'true'"), 3)
+        self.assertEqual(job.count("needs.release-mode.outputs.idle_verification_only == 'true'"), 2)
         self.assertIn("Test.*(Update|WorkerRestart)", job)
+        self.assertIn("node scripts/test-webui-progressive-history.cjs", job)
+        self.assertIn("node scripts/test-webui-auth.cjs", job)
         launcher = (ROOT / ".github/workflows/installer-release-launch.yml").read_text()
         self.assertIn("'worker_maintenance_only': True, 'idle_verification_only': True", launcher)
         self.assertIn("release/idle-v", launcher)

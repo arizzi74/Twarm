@@ -11,7 +11,7 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
   const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const sessions = ['native', 'other', 'legacy', 'indexed'].map(id => ({ session_id: id, codex_thread_id: 'thread-' + id, worker_id: id,
+  const sessions = ['native', 'other', 'legacy', 'indexed', 'paging'].map(id => ({ session_id: id, codex_thread_id: 'thread-' + id, worker_id: id,
     worker_name: id, runtime_id: id, runtime_name: 'Codex', name: id, cwd: '/projects/' + id, state: ['native', 'indexed'].includes(id) ? 'running' : 'idle' }));
   await page.route('https://webui.test/**', route => {
     const url = new URL(route.request().url());
@@ -67,6 +67,10 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
             result = { data: items.slice(offset, offset + frame.params.limit), nextCursor: offset + frame.params.limit < items.length ? String(offset + frame.params.limit) : null };
           } else if (this.session === 'indexed') {
             result = window.indexReady ? { data: Array.from({length: 20}, (_, i) => ({turnId:'indexed-turn', item:{id:'indexed-'+(19-i),type:'agentMessage',text:'Saved indexed message '+(19-i)}})), nextCursor:'worker:older' } : {data:[],refreshPending:true};
+          } else if (this.session === 'paging') {
+            const offset = Number(frame.params.cursor || 0);
+            const size = Math.min(frame.params.limit, offset ? 7 : 20, 85 - offset);
+            result = { data: Array.from({ length: size }, (_, i) => ({ turnId: 'paging-turn', item: { id: 'paging-' + (84 - offset - i), type: 'agentMessage', text: 'History message ' + (84 - offset - i) + '\n\n' + 'Long detail. '.repeat(60) } })), nextCursor: offset + size < 85 ? String(offset + size) : null };
           } else if (this.session === 'legacy') {
             if (!frame.params.cursor) result = { data: [legacyEntry(23), legacyEntry(22), legacyEntry(21)], nextCursor: 'empty' };
             else if (frame.params.cursor === 'empty') result = { data: [], nextCursor: '21' };
@@ -195,8 +199,8 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
     await page.waitForTimeout(100);
     assert.equal(await page.evaluate(() => window.testSent.filter(frame => frame.session === 'legacy' && frame.method === 'thread/items/list').length), toppedUpReads, 'Automatic fill stops at the recent 20 entries');
     await page.locator('#older').evaluate(button => button.click());
-    await page.waitForFunction(() => document.querySelectorAll('#messages article').length === 23);
-    assert.equal(await page.evaluate(() => window.testSent.filter(frame => frame.session === 'legacy' && frame.method === 'thread/items/list').length), toppedUpReads + 1, 'Reader-initiated paging retains the continuation after automatic fill');
+    await page.waitForFunction(() => document.querySelectorAll('#messages article').length === 25);
+    assert.equal(await page.evaluate(() => window.testSent.filter(frame => frame.session === 'legacy' && frame.method === 'thread/items/list').length), toppedUpReads + 2, 'Reader-initiated paging collects the remaining five entries across short pages');
     assert.equal(await page.evaluate(() => window.testSent.filter(frame => ['turn/start', 'turn/steer'].includes(frame.method)).length), 1, 'Background work never replays a prompt');
     assert.ok(await page.evaluate(() => window.testSockets.every(socket => socket.maximumPending <= 4)), 'Bootstrap background requests leave capacity for an interactive send');
     await choose('indexed');
@@ -210,6 +214,22 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
     assert.match(await page.locator('[data-item-id="indexed-19"]').textContent(),/Newest live update/);
     assert.equal(await page.locator('#prompt').inputValue(),'Continue while the index warms.');
     assert.equal(await page.locator('#older').isVisible(),true);
+    await choose('paging');
+    const pageReads = () => page.evaluate(() => window.testSent.filter(frame => frame.session === 'paging' && frame.method === 'thread/items/list').map(frame => ({ cursor: frame.params.cursor, limit: frame.params.limit })));
+    await page.locator('#transcript').evaluate(scroller => { scroller.scrollTop = 0; });
+    await page.waitForTimeout(250);
+    assert.equal((await pageReads()).length, 1, 'Reaching the marker does not start a second automatic request');
+    for (const [count, offset] of [[40, 20], [60, 40]]) {
+      await page.locator('#transcript').evaluate(scroller => { scroller.scrollTop = 0; });
+      const anchor = await page.locator('#messages article').first().evaluate(article => ({ id: article.dataset.itemId, top: article.getBoundingClientRect().top }));
+      await page.locator('#older').click();
+      await page.waitForFunction(count => document.querySelectorAll('#messages article').length === count && !document.querySelector('#older').disabled, count);
+      await page.waitForTimeout(200);
+      const drift = await page.locator('[data-item-id="' + anchor.id + '"]').evaluate(article => article.getBoundingClientRect().top) - anchor.top;
+      assert.ok(Math.abs(drift) < 3, 'Paging keeps the original message anchored: ' + drift);
+      assert.deepEqual((await pageReads()).slice(-3), [{ cursor: String(offset), limit: 20 }, { cursor: String(offset + 7), limit: 13 }, { cursor: String(offset + 14), limit: 6 }], 'Each explicit action collects exactly 20 entries across short native pages');
+      assert.equal(await page.locator('#messages article').count(), count, 'No cascading load after prepending');
+    }
     assert.deepEqual(errors, []);
     console.log('Progressive Web UI history checks passed: native dates, latest-turn checkpoint, bounded partial/empty continuations, live output, cursor ownership, asynchronous timestamp enrichment, scroll anchors and session fences.');
   } finally { await browser.close(); }
