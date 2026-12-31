@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Test focused release authorization in isolated Git repositories."""
 
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -199,6 +201,46 @@ class InstallerReleaseScopeTest(unittest.TestCase):
                 self.target(("internal/worker/webui_recent_history.go", name))
                 with self.assertRaises(POLICY.ScopeError):
                     self.validate(scope="recent-history")
+
+    def test_recent_history_allows_only_the_reviewed_yaml_dependency_patch(self):
+        manifest = {"devDependencies": {"js-yaml": "4.3.2", "mermaid": "12.2.0"}}
+        lock = {"packages": {"": {"devDependencies": dict(manifest["devDependencies"])},
+                            "node_modules/js-yaml": {"version": "4.3.2", "resolved": "old", "integrity": "old"}}}
+        inventory = {"packages": [{"name": "js-yaml", "version": "4.3.2", "prebundled": False}]}
+        secret_policy = {"current": []}
+        documents = {"package.json": manifest, "package-lock.json": lock,
+                     "internal/admin/static/webui-mermaid-dependencies.json": inventory,
+                     "scripts/secrets-allowlist.json": secret_policy}
+        for name, value in documents.items():
+            self.write(name, json.dumps(value))
+        for name in POLICY.RECENT_HISTORY_YAML_PATCH - documents.keys():
+            self.write(name, "old generated bundle content")
+        self.commit("published baseline with YAML parser")
+        self.git("tag", "v1.2.5")
+        self.baseline, self.tag = "v1.2.5", "v1.2.6"
+        manifest["devDependencies"]["js-yaml"] = "4.3.3"
+        lock["packages"][""]["devDependencies"]["js-yaml"] = "4.3.3"
+        lock["packages"]["node_modules/js-yaml"].update(version="4.3.3",
+            resolved="https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.3.tgz", integrity=POLICY.YAML_PATCH_INTEGRITY)
+        inventory["packages"][0]["version"] = "4.3.3"
+        secret_policy["current"].append({
+            "fingerprint": "files/internal/admin/static/webui-mermaid-runtime.js:generic-api-key:594",
+            "sha256": hashlib.sha256(b"new generated bundle content").hexdigest(),
+        })
+        for name, value in documents.items():
+            self.write(name, json.dumps(value))
+        for name in POLICY.RECENT_HISTORY_YAML_PATCH - documents.keys():
+            self.write(name, "new generated bundle content")
+        self.sha = self.commit("security correction")
+        self.git("tag", self.tag)
+        self.assertEqual(self.validate(scope="recent-history"), POLICY.RECENT_HISTORY_YAML_PATCH)
+        manifest["devDependencies"]["mermaid"] = "99.0.0"
+        self.write("package.json", json.dumps(manifest))
+        self.sha = self.commit("unrelated package change")
+        self.tag = "v1.2.7"
+        self.git("tag", self.tag)
+        with self.assertRaises(POLICY.ScopeError):
+            self.validate(scope="recent-history")
 
     def test_browser_persistence_scope_refuses_unrelated_changes(self):
         changed = POLICY.BROWSER_PERSISTENCE_ALLOWED | {f"docs/releases/{self.tag}.md"}

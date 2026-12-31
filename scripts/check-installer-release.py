@@ -2,6 +2,7 @@
 """Authorize focused release checks only for an exact, narrow Git diff."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -404,6 +405,63 @@ RECENT_HISTORY_ALLOWED = frozenset({
 })
 
 
+RECENT_HISTORY_YAML_PATCH = frozenset({
+    "package.json",
+    "package-lock.json",
+    "internal/admin/static/webui-mermaid-dependencies.json",
+    "internal/admin/static/webui-mermaid-runtime.js",
+    "internal/admin/static/webui-mermaid-LICENSE.txt",
+    "scripts/secrets-allowlist.json",
+})
+YAML_PATCH_INTEGRITY = "sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ=="
+
+
+def verify_recent_history_yaml_patch(base, commit, changed, root):
+    """Allow only the reviewed js-yaml security update and regenerated bundle."""
+    if not RECENT_HISTORY_YAML_PATCH <= changed:
+        raise ScopeError("Incomplete recent-history YAML patch")
+
+    def read(revision, name):
+        return json.loads(git("show", f"{revision}:{name}", root=root))
+
+    try:
+        manifest = read(base, "package.json")
+        lock = read(base, "package-lock.json")
+        inventory_path = "internal/admin/static/webui-mermaid-dependencies.json"
+        inventory = read(base, inventory_path)
+        if (manifest["devDependencies"]["js-yaml"] != "4.3.2"
+                or lock["packages"][""]["devDependencies"]["js-yaml"] != "4.3.2"
+                or lock["packages"]["node_modules/js-yaml"]["version"] != "4.3.2"):
+            raise ScopeError("Unexpected baseline YAML dependency")
+        manifest["devDependencies"]["js-yaml"] = "4.3.3"
+        lock["packages"][""]["devDependencies"]["js-yaml"] = "4.3.3"
+        lock["packages"]["node_modules/js-yaml"].update({
+            "version": "4.3.3",
+            "resolved": "https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.3.tgz",
+            "integrity": YAML_PATCH_INTEGRITY,
+        })
+        matches = [item for item in inventory["packages"] if item.get("name") == "js-yaml"]
+        if len(matches) != 1 or matches[0].get("version") != "4.3.2":
+            raise ScopeError("Unexpected baseline shipped YAML dependency")
+        matches[0]["version"] = "4.3.3"
+        # This generated bundle has an already-reviewed generic-key false
+        # positive. Bind the only new exception to its reproducible Git blob.
+        policy_path = "scripts/secrets-allowlist.json"
+        policy = read(base, policy_path)
+        bundle = git("show", f"{commit}:internal/admin/static/webui-mermaid-runtime.js", root=root)
+        policy["current"].append({
+            "fingerprint": "files/internal/admin/static/webui-mermaid-runtime.js:generic-api-key:594",
+            "sha256": hashlib.sha256(bundle).hexdigest(),
+        })
+        if (policy != read(commit, policy_path)
+                or manifest != read(commit, "package.json")
+                or lock != read(commit, "package-lock.json")
+                or inventory != read(commit, inventory_path)):
+            raise ScopeError("Unexpected dependency changes in the focused YAML patch")
+    except (KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        raise ScopeError("Could not verify the focused YAML patch") from exc
+
+
 class ScopeError(Exception):
     pass
 
@@ -433,6 +491,9 @@ def validate(tag, baseline, commit, latest, root=ROOT, scope="installer"):
     names = git("diff", "--name-only", "--no-renames", "-z", base, commit, "--", root=root).split(b"\0")
     changed = {name.decode("utf-8", errors="strict") for name in names if name}
     allowed = {"installer": ALLOWED, "claude-compaction": COMPACTION_ALLOWED, "claude-usage": USAGE_ALLOWED, "claude-skills": SKILLS_ALLOWED, "claude-skills-ui": SKILLS_UI_ALLOWED, "webui-questions": QUESTIONS_ALLOWED, "webui": WEBUI_ALLOWED, "worker-maintenance": WORKER_MAINTENANCE_ALLOWED, "claude-mcp": CLAUDE_MCP_ALLOWED, "archive-compatibility": ARCHIVE_COMPATIBILITY_ALLOWED, "twarm-migration": TWARM_MIGRATION_ALLOWED, "twarm-cutover": TWARM_CUTOVER_ALLOWED, "browser-persistence": BROWSER_PERSISTENCE_ALLOWED, "recent-history": RECENT_HISTORY_ALLOWED}[scope] | {f"docs/releases/{tag}.md"}
+    if scope == "recent-history" and changed & RECENT_HISTORY_YAML_PATCH:
+        verify_recent_history_yaml_patch(base, commit, changed, root)
+        allowed |= RECENT_HISTORY_YAML_PATCH
     if not changed or changed - allowed:
         raise ScopeError("Focused release contains an empty or out-of-scope change set")
     # Even an allowed path must remain an ordinary file, never executable

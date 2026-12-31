@@ -86,6 +86,7 @@ jobs:
       worker_maintenance_only: ${{ steps.scope.outputs.worker_maintenance_only }}
       browser_persistence_only: ${{ steps.scope.outputs.browser_persistence_only }}
       recent_history_only: ${{ steps.scope.outputs.recent_history_only }}
+      recent_history_yaml_patch: ${{ steps.scope.outputs.recent_history_yaml_patch }}
       webui_only: ${{ steps.scope.outputs.webui_only }}
       webui_questions_only: ${{ steps.scope.outputs.webui_questions_only }}
       installer_only: ${{ steps.scope.outputs.installer_only }}
@@ -160,7 +161,7 @@ jobs:
             echo 'The recent history modifier requires guarded worker maintenance mode.' >&2
             exit 1
           fi
-          printf 'recent_history_only=false\n' >> "$GITHUB_OUTPUT"
+          printf 'recent_history_only=false\nrecent_history_yaml_patch=false\n' >> "$GITHUB_OUTPUT"
           printf 'browser_persistence_only=false\n' >> "$GITHUB_OUTPUT"
           selected=0
           for mode in "$INSTALLER_ONLY" "$CLAUDE_COMPACTION_ONLY" "$CLAUDE_USAGE_ONLY" "$CLAUDE_SKILLS_ONLY" "$WEBUI_QUESTIONS_ONLY" "$WEBUI_ONLY" "$WORKER_MAINTENANCE_ONLY"; do
@@ -191,7 +192,12 @@ jobs:
             if [[ "$CLAUDE_MCP_ONLY" == 'true' ]]; then printf 'claude_mcp_only=true\n' >> "$GITHUB_OUTPUT"; fi
             if [[ "$ARCHIVE_COMPATIBILITY_ONLY" == 'true' ]]; then printf 'archive_compatibility_only=true\n' >> "$GITHUB_OUTPUT"; fi
             if [[ "$BROWSER_PERSISTENCE_ONLY" == 'true' ]]; then printf 'browser_persistence_only=true\n' >> "$GITHUB_OUTPUT"; fi
-            if [[ "$RECENT_HISTORY_ONLY" == 'true' ]]; then printf 'recent_history_only=true\n' >> "$GITHUB_OUTPUT"; fi
+            if [[ "$RECENT_HISTORY_ONLY" == 'true' ]]; then
+              printf 'recent_history_only=true\n' >> "$GITHUB_OUTPUT"
+              if ! git diff --quiet "$BASELINE_TAG" "$RELEASE_COMMIT" -- package.json; then
+                printf 'recent_history_yaml_patch=true\n' >> "$GITHUB_OUTPUT"
+              fi
+            fi
           elif [[ "$WEBUI_ONLY" == 'true' ]]; then
             test "$RELEASE_REF" = "refs/tags/$RELEASE_TAG"
             python3 scripts/check-installer-release.py --scope webui --repo "$RELEASE_REPO" --tag "$RELEASE_TAG" --baseline "$BASELINE_TAG" --commit "$RELEASE_COMMIT"
@@ -536,6 +542,11 @@ jobs:
         run: |
           node scripts/test-webui-progressive-history.cjs
           node scripts/test-webui-tools.cjs
+      - name: Check Mermaid rendering with the patched YAML parser
+        if: needs.release-mode.outputs.recent_history_yaml_patch == 'true'
+        run: |
+          npm run build:mermaid -- --check
+          node scripts/test-webui-mermaid.cjs
       - name: Check Claude MCP browser commands
         if: needs.release-mode.outputs.claude_mcp_only == 'true'
         run: node scripts/test-webui-claude-mcp.cjs
