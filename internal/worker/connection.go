@@ -35,26 +35,27 @@ const (
 // Connection owns only the Worker-to-Gateway transport. It neither starts nor
 // stops local Codex runtimes; connection loss leaves runtime supervision alone.
 type Connection struct {
-	browsers        *interactive.Manager
-	browserCommand  func(interactive.Target, protocol.BrowserRequest) protocol.BrowserStatus
-	connected       atomic.Bool
-	cfg             config.WorkerConfig
-	store           *Store
-	log             *slog.Logger
-	snapshot        func() []protocol.Runtime
-	onCommand       func(context.Context, protocol.Command) (protocol.CommandAck, error)
-	observeWebUI    func(context.Context, protocol.Runtime, protocol.Session) error
-	subagentsWebUI  func(protocol.Runtime, protocol.Session) *subagentSnapshot
-	followupWebUI   func(protocol.Runtime, string, string) bool
-	uploadWebUI     func(context.Context, protocol.Runtime, protocol.Session, protocol.WebUIUpload) (protocol.WebUIUploadResult, error)
-	commandWebUI    func(context.Context, protocol.Runtime, protocol.Session, string, string) (protocol.Result, error)
-	historyWebUI    func(context.Context, protocol.Runtime, protocol.Session, webUIHistoryRequest) (json.RawMessage, error)
-	questionsWebUI  func(context.Context, protocol.Runtime, protocol.Session, *webUIQuestionAnswer) ([]webUIQuestion, error)
-	runtimeSettings func(context.Context, protocol.WorkerRuntimeSettingsRequest) protocol.WorkerRuntimeSettingsResult
-	startedAt       time.Time
-	updateWake      chan struct{}
-	updateManager   string
-	updateRun       workerupdate.Runner
+	browsers           *interactive.Manager
+	browserCommand     func(interactive.Target, protocol.BrowserRequest) protocol.BrowserStatus
+	connected          atomic.Bool
+	cfg                config.WorkerConfig
+	store              *Store
+	log                *slog.Logger
+	snapshot           func() []protocol.Runtime
+	onCommand          func(context.Context, protocol.Command) (protocol.CommandAck, error)
+	observeWebUI       func(context.Context, protocol.Runtime, protocol.Session) error
+	subagentsWebUI     func(protocol.Runtime, protocol.Session) *subagentSnapshot
+	followupWebUI      func(protocol.Runtime, string, string) bool
+	uploadWebUI        func(context.Context, protocol.Runtime, protocol.Session, protocol.WebUIUpload) (protocol.WebUIUploadResult, error)
+	commandWebUI       func(context.Context, protocol.Runtime, protocol.Session, string, string) (protocol.Result, error)
+	recentHistoryWebUI func(context.Context, protocol.Runtime, protocol.Session, webUIHistoryRequest) (json.RawMessage, error)
+	historyWebUI       func(context.Context, protocol.Runtime, protocol.Session, webUIHistoryRequest) (json.RawMessage, error)
+	questionsWebUI     func(context.Context, protocol.Runtime, protocol.Session, *webUIQuestionAnswer) ([]webUIQuestion, error)
+	runtimeSettings    func(context.Context, protocol.WorkerRuntimeSettingsRequest) protocol.WorkerRuntimeSettingsResult
+	startedAt          time.Time
+	updateWake         chan struct{}
+	updateManager      string
+	updateRun          workerupdate.Runner
 
 	// dial is replaceable only by package tests, allowing an httptest TLS client
 	// without a production configuration switch for insecure TLS.

@@ -245,6 +245,9 @@ func (s *Store) deleteSession(runtime protocol.Runtime, expected protocol.Sessio
 		if saved.ID != expected.ID {
 			return errors.New("worker store: deleted session identity changed")
 		}
+		if err := purgeRecentHistory(tx, runtime.ID, expected.ThreadID); err != nil {
+			return err
+		}
 		if err := purgeAsyncHistoryCache(tx, runtime.ID, expected.ThreadID); err != nil {
 			return err
 		}

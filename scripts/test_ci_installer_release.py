@@ -189,6 +189,17 @@ class InstallerReleaseScopeTest(unittest.TestCase):
             with self.assertRaises(POLICY.ScopeError):
                 self.validate(scope="worker-maintenance")
 
+    def test_recent_history_scope_refuses_unrelated_changes(self):
+        changed = POLICY.RECENT_HISTORY_ALLOWED | {f"docs/releases/{self.tag}.md"}
+        self.target(changed)
+        self.assertEqual(self.validate(scope="recent-history"), changed)
+        for name in ("internal/audio/audio.go", "native/whisper/source.env", "go.mod", "package-lock.json", "scripts/publish-release.py", ".github/workflows/security.yml"):
+            with self.subTest(path=name):
+                self.setUp()
+                self.target(("internal/worker/webui_recent_history.go", name))
+                with self.assertRaises(POLICY.ScopeError):
+                    self.validate(scope="recent-history")
+
     def test_browser_persistence_scope_refuses_unrelated_changes(self):
         changed = POLICY.BROWSER_PERSISTENCE_ALLOWED | {f"docs/releases/{self.tag}.md"}
         self.target(changed)
@@ -285,6 +296,7 @@ class InstallerReleaseWorkflowTest(unittest.TestCase):
             "webui": ("webui_only", {"webui-tests"}),
             "worker-maintenance": ("worker_maintenance_only", {"worker-maintenance-tests"}),
             "browser-persistence": (("worker_maintenance_only", "browser_persistence_only"), {"worker-maintenance-tests"}),
+            "recent-history": (("worker_maintenance_only", "recent_history_only"), {"worker-maintenance-tests"}),
             "twarm-cutover": (("worker_maintenance_only", "twarm_migration_only", "twarm_cutover_only"), {"worker-maintenance-tests"}),
             "twarm-migration": (("worker_maintenance_only", "twarm_migration_only"), {"worker-maintenance-tests"}),
             "archive-compatibility": (("worker_maintenance_only", "archive_compatibility_only"), {"worker-maintenance-tests", "native-session-archive"}),
@@ -451,6 +463,20 @@ class InstallerReleaseWorkflowTest(unittest.TestCase):
         launcher = (ROOT / ".github/workflows/installer-release-launch.yml").read_text()
         self.assertIn("'worker_maintenance_only': True, 'browser_persistence_only': True", launcher)
         self.assertIn("release/browser-v", launcher)
+
+    def test_recent_history_modifier_requires_scope_and_only_history_checks(self):
+        text = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertIn("then scope=recent-history", text)
+        job = text.split("  worker-maintenance-tests:\n", 1)[1].split("  package:\n", 1)[0]
+        self.assertEqual(job.count("needs.release-mode.outputs.recent_history_only != 'true'"), 3)
+        self.assertEqual(job.count("needs.release-mode.outputs.recent_history_only == 'true'"), 2)
+        self.assertIn("Test.*(WebUIRecentHistory|WebUIHistory", job)
+        self.assertIn("node scripts/test-webui-progressive-history.cjs", job)
+        self.assertIn("node scripts/test-webui-tools.cjs", job)
+        self.assertNotIn("npm run test:browser", job)
+        launcher = (ROOT / ".github/workflows/installer-release-launch.yml").read_text()
+        self.assertIn("'worker_maintenance_only': True, 'recent_history_only': True", launcher)
+        self.assertIn("release/history-v", launcher)
 
     def test_native_smoke_defaults_and_cache_admission_stay_strict(self):
         for name in ("native-whisper", "native-speech"):

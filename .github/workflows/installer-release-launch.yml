@@ -14,7 +14,7 @@ jobs:
   launch:
     if: >-
       github.repository == 'arizzi74/Twarm' && github.event.ref_type == 'branch' &&
-      (startsWith(github.event.ref, 'release/installer-v') || startsWith(github.event.ref, 'release/browser-v'))
+      (startsWith(github.event.ref, 'release/installer-v') || startsWith(github.event.ref, 'release/browser-v') || startsWith(github.event.ref, 'release/history-v'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -83,7 +83,7 @@ jobs:
               require(environment.get('GITHUB_EVENT_NAME') == 'create')
               require(environment.get('CREATED_TYPE') == 'branch')
               branch = environment.get('CREATED_REF', '')
-              match = re.fullmatch('release/(installer|browser)-(' + STABLE + ')', branch)
+              match = re.fullmatch('release/(installer|browser|history)-(' + STABLE + ')', branch)
               require(match is not None)
               mode, tag = match[1], match[2]
               expected = environment.get('CREATED_SHA', '')
@@ -106,6 +106,9 @@ jobs:
               if mode == 'browser':
                   require(commit == expected)
                   inputs = {'worker_maintenance_only': True, 'browser_persistence_only': True, 'baseline_tag': baseline}
+              elif mode == 'history':
+                  require(commit == expected)
+                  inputs = {'worker_maintenance_only': True, 'recent_history_only': True, 'baseline_tag': baseline}
               else:
                   inputs = {'installer_only': True, 'baseline_tag': baseline}
               api('POST', '/actions/workflows/release.yml/dispatches', {'ref': tag, 'inputs': inputs})

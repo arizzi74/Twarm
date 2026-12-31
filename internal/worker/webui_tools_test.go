@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -114,7 +115,11 @@ func TestWebUIToolPreviewCrossesLargeActiveTurnWithoutLoadingBodies(t *testing.T
 	r.session, r.runtime, r.ctx, r.resumed = session, runtime, t.Context(), true
 	r.pool = newWebUIRelays(&Connection{cfg: a.cfg, store: a.store, historyWebUI: a.webUIHistory}, t.Context(), nil)
 	started := time.Now()
-	raw, err := a.webUIHistory(t.Context(), runtime, session, webUIHistoryRequest{Limit: 20, Direction: "desc", tools: &r.tools})
+	// The cold native read now normally runs in the background. Give this
+	// large synthetic fixture the on-demand read budget even under -race.
+	coldCtx, cancelCold := context.WithTimeout(t.Context(), 45*time.Second)
+	raw, err := a.webUIHistory(coldCtx, runtime, session, webUIHistoryRequest{Limit: 20, Direction: "desc", tools: &r.tools})
+	cancelCold()
 	cold := time.Since(started)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +156,9 @@ func TestWebUIToolPreviewCrossesLargeActiveTurnWithoutLoadingBodies(t *testing.T
 	// relocate the original turn and never take an item from the new turn.
 	observer.SetThreads([]map[string]any{{"id": session.ThreadID, "cwd": session.CWD, "source": "cli", "turns": []map[string]any{webUITestTurn("one", "completed", 0), webUITestTurn("two", "inProgress", 0)}}}, []string{session.ThreadID})
 	request := toolTestRead(t, r, ref)
-	detail, err := a.webUIHistory(t.Context(), runtime, session, request)
+	detailCtx, cancelDetail := context.WithTimeout(t.Context(), 45*time.Second)
+	detail, err := a.webUIHistory(detailCtx, runtime, session, request)
+	cancelDetail()
 	if err != nil {
 		t.Fatal(err)
 	}

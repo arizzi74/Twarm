@@ -1244,11 +1244,11 @@
         const request = queue.shift();
         if (generation !== state.generation || state.socket !== socket || !state.connected) { request.reject(new Error('Connection closed.')); continue; }
         active++;
-        rpc(request.method, request.params).then(request.resolve, request.reject).finally(() => { active--; pump(); });
+        rpc(request.method, request.params, request.timeout).then(request.resolve, request.reject).finally(() => { active--; pump(); });
       }
     };
     // Leave room in the worker's bounded input lane for an interactive send.
-    return (method, params = {}) => new Promise((resolve, reject) => { queue.push({ method, params, resolve, reject }); pump(); });
+    return (method, params = {}, timeout = 30000) => new Promise((resolve, reject) => { queue.push({ method, params, timeout, resolve, reject }); pump(); });
   }
   async function fetchJSON(path, signal = AbortSignal.timeout(15000)) {
     const authGeneration = state.authGeneration;
@@ -2459,7 +2459,7 @@
     state.turn = null;
     turnTimes = new Map(); turnCursor = null;
     state.questionsStatus = 'loading';
-    let initialItems = [], historyUnavailable = false;
+    let initialItems = [], historyUnavailable = false, historyRefreshing = false;
     const [, metadata] = await Promise.all([
       rpc('thread/items/list', { threadId, limit: 20, sortDirection: 'desc' }).catch(error => {
         // Only the isolated history source failed. Resume has succeeded and
@@ -2473,6 +2473,7 @@
         const previous = { top: $('transcript').scrollTop, bottom: followLatest };
         const previousItems = state.items; state.items = new Map();
         state.cursor = page.nextCursor || null;
+        historyRefreshing = page.refreshPending === true;
         initialItems = (page.data || []).filter(entry => entry.item?.id && entry.turnId).map(entry => entry.item.id);
         // The authoritative pending-question response owns restored questions;
         // historical async questions may already have been dismissed.
@@ -2508,6 +2509,7 @@
     state.loading = false;
     recoverNotice('connection', 'history');
     if (historyUnavailable) notice('Saved messages are unavailable. Live updates are connected. Reconnect to retry history.', 'history');
+    if (historyRefreshing) notice('Refreshing recent messages in the background. Live updates are connected.', 'history');
     for (const message of state.queuedEvents.splice(0)) handleEvent(message, true);
 
     renderMessages(false);
@@ -2524,7 +2526,8 @@
     historyRead = read;
     // A legacy source may yield only a few turns per response. The first
     // bounded page is usable immediately; fill the remaining viewport later.
-    topUpHistory(generation, initialItems, read).catch(() => { /* Older remains available for a reader-initiated retry. */ });
+    if (historyRefreshing) refreshIndexedHistory(generation, threadId, read).catch(() => { /* A disconnected session will retry when reopened. */ });
+    else topUpHistory(generation, initialItems, read).catch(() => { /* Older remains available for a reader-initiated retry. */ });
     fillTurnMetadata(generation, read).catch(() => { /* Missing historical dates do not disable the conversation. */ });
     // Start this optional worker lookup only after the essential native reads
     // finish: older workers share its input lane with history fallback reads.
@@ -2797,7 +2800,7 @@
       loading.setAttribute('role', 'status');
       slot.append(loading);
       if (!pending) {
-        pending = historyRead('gateway/tool/read', { threadId, ref }).finally(() => { pending = null; });
+        pending = historyRead('gateway/tool/read', { threadId, ref }, 60000).finally(() => { pending = null; });
       }
       const visible = () => slot === body && details.open && details.isConnected && current();
       pending.then(result => {
@@ -3669,6 +3672,38 @@
     }
     requestAnimationFrame(() => requestAnimationFrame(() => { if (generation === state.generation) suppressHistoryScroll = false; }));
   }
+  async function refreshIndexedHistory(generation, threadId, read) {
+    const current = () => generation === state.generation && state.connected && state.selected?.codex_thread_id === threadId;
+    const initialCursor = state.cursor;
+    for (let attempt = 0; attempt < 20 && current(); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      if (!current() || loadingOlder || state.cursor !== initialCursor) return;
+      const result = await read('thread/items/list', { threadId, limit: 20, sortDirection: 'desc' });
+      if (!current() || loadingOlder || state.cursor !== initialCursor) return;
+      if (result.refreshPending) continue;
+      const previous = state.items, bottom = followLatest, top = $('transcript').scrollTop;
+      state.items = new Map();
+      for (const entry of [...(result.data || [])].reverse()) {
+        const observed = previous.get(entry.item?.id);
+        if (observed?._liveObserved && observed._turn === entry.turnId) state.items.set(entry.item.id, observed);
+        ingestHistoryEntry(entry, false);
+      }
+      for (const [id, item] of previous) if (item._liveObserved && !state.items.has(id)) state.items.set(id, item);
+      state.cursor = result.nextCursor || null;
+      renderMessages(false);
+      $('older').hidden = !state.cursor;
+      if (bottom) { jump(); settleBottom(); } else $('transcript').scrollTop = top;
+      recoverNotice('history');
+      const metadata = await read('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+      if (current()) {
+        rememberTurns(metadata.data || []);
+        if (!state.turn || state.turn === metadata.data?.[0]?.id) rememberLatestTurnError(metadata.data?.[0]);
+        topUpHistory(generation, (result.data || []).map(entry => entry.item?.id).filter(Boolean), read).catch(() => {});
+      }
+      return;
+    }
+    if (current()) notice('Recent saved messages are still being prepared. Reconnect to refresh them. Live updates are connected.', 'history');
+  }
   async function topUpHistory(generation, initialItems, read) {
     if (loadingOlder || !state.cursor || initialItems.length >= 20 || state.items.size >= 20) return;
     loadingOlder = true; $('older').disabled = true;
@@ -3676,7 +3711,7 @@
     try {
       for (let pages = 0; pages < 20 && generation === state.generation && state.connected && state.cursor && seen.size < 20 && state.items.size < 20; pages++) {
         const cursor = state.cursor;
-        const result = await read('thread/items/list', { threadId: state.selected.codex_thread_id, cursor, limit: Math.min(20 - seen.size, 20 - state.items.size), sortDirection: 'desc' });
+        const result = await read('thread/items/list', { threadId: state.selected.codex_thread_id, cursor, limit: Math.min(20 - seen.size, 20 - state.items.size), sortDirection: 'desc' }, 60000);
         if (generation !== state.generation || !state.connected) return;
         for (const entry of result.data || []) if (entry.item?.id && entry.turnId) seen.add(entry.item.id);
         prependHistoryPage(result, generation);
@@ -3695,7 +3730,7 @@
     $('older').disabled = true;
     try {
       const threadId = state.selected.codex_thread_id;
-      const result = await rpc('thread/items/list', { threadId, cursor: state.cursor, limit: 20, sortDirection: 'desc' });
+      const result = await rpc('thread/items/list', { threadId, cursor: state.cursor, limit: 20, sortDirection: 'desc' }, 60000);
       if (generation !== state.generation) return;
       // The user can keep reading while the page is in flight. Anchor at the
       // current position, not where the request originally started.

@@ -580,6 +580,11 @@ func (s *Store) changeDiscoveredSessionVisibility(runtime protocol.Runtime, expe
 		if saved.Archived == candidate.Archived || !reflect.DeepEqual(current, previous) || !saved.UpdatedAt.Equal(expected.UpdatedAt) {
 			return nil
 		}
+		if candidate.Archived {
+			if err := purgeRecentHistory(tx, runtime.ID, expected.ThreadID); err != nil {
+				return err
+			}
+		}
 		candidate.Settings = currentSessionSettings(candidate.Settings, saved.Settings, runtime.Generation)
 		saved = candidate
 		saved.UpdatedAt = time.Now().UTC()

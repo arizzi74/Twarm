@@ -123,6 +123,9 @@ func (s *Store) ConfirmArchiveVisibility(runtime protocol.Runtime, expected prot
 		}
 		meta := tx.Bucket(bucketMeta)
 		if archived {
+			if err := purgeRecentHistory(tx, runtime.ID, expected.ThreadID); err != nil {
+				return err
+			}
 			if err := meta.Put(archiveVisibilityKey(runtime.ID, expected.ThreadID), []byte(archiveID)); err != nil {
 				return err
 			}

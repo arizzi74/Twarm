@@ -19,6 +19,7 @@ import (
 	"github.com/iaia/telegramgw/internal/config"
 	"github.com/iaia/telegramgw/internal/interactive"
 	"github.com/iaia/telegramgw/internal/protocol"
+	"github.com/iaia/telegramgw/internal/workerdb"
 )
 
 // Agent joins runtime supervision, independent session actors, and the durable
@@ -29,6 +30,7 @@ type Agent struct {
 	webHistory        webUIHistoryCache
 	webConversation   webUIHistoryCache
 	webHistoryTiming  chan struct{}
+	webHistoryWarm    chan struct{}
 	updateMu          sync.RWMutex
 	update            *updateState
 	archiveAdmissions map[string]*archiveAdmission
@@ -69,7 +71,7 @@ func NewAgent(cfg config.WorkerConfig, store *Store, logger *slog.Logger) (*Agen
 	if err != nil {
 		return nil, err
 	}
-	a := &Agent{cfg: cfg, store: store, log: logger, sessions: map[string]*sessionActor{}, creates: map[string]chan protocol.Command{}, fatal: make(chan error, 1), redactor: redactor, newConnection: NewConnection, webHistoryTiming: make(chan struct{}, 1)}
+	a := &Agent{cfg: cfg, store: store, log: logger, sessions: map[string]*sessionActor{}, creates: map[string]chan protocol.Command{}, fatal: make(chan error, 1), redactor: redactor, newConnection: NewConnection, webHistoryTiming: make(chan struct{}, 1), webHistoryWarm: make(chan struct{}, 1)}
 	a.manager, err = NewRuntimeManager(cfg, store, logger, RuntimeHooks{OnSession: a.onSession, OnEvent: a.onEvent, OnRequest: a.onRequest, OnError: a.report})
 	if err != nil {
 		return nil, err
@@ -132,6 +134,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	conn.uploadWebUI = a.saveWebUIUpload
 	conn.questionsWebUI = a.webUIQuestions
 	conn.historyWebUI = a.webUIHistory
+	conn.recentHistoryWebUI = a.webUIHistory
 	conn.runtimeSettings = a.runtimeSettings
 	stopUpdateControl, err := a.startUpdateControl(ctx)
 	if err != nil {
@@ -394,6 +397,14 @@ func (a *Agent) onEvent(runtime protocol.Runtime, event codexadapter.Event) {
 		if event.ThreadID != "" {
 			a.webHistory.forgetSession(runtime.ID, event.ThreadID)
 			a.webConversation.forgetSession(runtime.ID, event.ThreadID)
+			if actor := a.actorForThread(runtime.ID, event.ThreadID); actor != nil {
+				select {
+				case actor.eventQueue <- actorEvent{generation: runtime.Generation, event: event}:
+				case <-a.ctx.Done():
+				}
+			} else {
+				_ = a.store.db.Update(func(tx *workerdb.Tx) error { return purgeRecentHistory(tx, runtime.ID, event.ThreadID) })
+			}
 		}
 		return
 	}
@@ -683,6 +694,11 @@ type sessionActor struct {
 	snapshots                       chan actorSnapshot
 	eventQueue                      chan actorEvent
 	historySeedBacklog              int
+	recent                          *recentHistoryRecord
+	recentLoaded, recentWarming     bool
+	recentRevision                  uint64
+	recentAttempt                   time.Time
+	recentResults                   chan recentHistoryWarmResult
 	requestQueue                    chan actorRequest
 	queue                           []protocol.Command
 	pending                         map[string]pendingRequest
@@ -725,6 +741,8 @@ func (s *sessionActor) run() {
 		select {
 		case <-s.agent.ctx.Done():
 			return
+		case result := <-s.recentResults:
+			s.acceptRecentHistory(result)
 		case snapshot := <-s.snapshots:
 			previous := s.session
 			if snapshot.runtime.Generation < s.runtime.Generation {
@@ -774,6 +792,11 @@ func (s *sessionActor) run() {
 			}
 			if s.session.Archived || s.session.Deleted || (!s.session.Loaded && previous.Loaded) {
 				s.agent.webHistory.dropActive(s.historyScope(), "")
+			}
+			if s.session.Archived || s.session.Deleted {
+				s.recent = nil
+				s.recentLoaded = false
+				s.recentRevision++
 			}
 			current := s.session
 			previous.UpdatedAt, current.UpdatedAt = time.Time{}, time.Time{}
@@ -1237,6 +1260,7 @@ func (s *sessionActor) event(event codexadapter.Event) {
 		return
 	}
 	s.observeWebUIHistory(event)
+	s.observeRecentHistory(event)
 	if s.observeSubagent(event) {
 		return
 	}

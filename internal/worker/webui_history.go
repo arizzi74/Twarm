@@ -59,7 +59,11 @@ func (r *webUIRelay) history(rpc webUIRPC) error {
 }
 
 func (r *webUIRelay) historyResult(id json.RawMessage, request webUIHistoryRequest) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
+	timeout := 15 * time.Second
+	if strings.HasPrefix(request.Cursor, "worker:") || request.tool != nil {
+		timeout = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
 	request.tools = &r.tools
 	var result json.RawMessage
@@ -213,4 +217,55 @@ func webUIProjectedItemPage(raw json.RawMessage, redactor *auth.Redactor, tools 
 		return nil, errors.New("Codex returned an oversized conversation page.")
 	}
 	return result, err
+}
+
+// A nil result is a cache miss, so old or unindexed sessions still use their
+// native history contract. The normal history cursor is always worker-scoped.
+func (r *webUIRelay) sendRecentHistory(rpc webUIRPC) (bool, error) {
+	read := r.pool.c.recentHistoryWebUI
+	if read == nil || (rpc.Method != "thread/items/list" && rpc.Method != "thread/turns/list") {
+		return false, nil
+	}
+	var request webUIHistoryRequest
+	_ = json.Unmarshal(rpc.Params["limit"], &request.Limit)
+	_ = json.Unmarshal(rpc.Params["cursor"], &request.Cursor)
+	_ = json.Unmarshal(rpc.Params["sortDirection"], &request.Direction)
+	if request.Cursor != "" || request.Direction != "desc" || request.Limit < 1 || request.Limit > 20 {
+		return false, nil
+	}
+	request.metadata = rpc.Method == "thread/turns/list"
+	if request.metadata {
+		var view string
+		_ = json.Unmarshal(rpc.Params["itemsView"], &view)
+		if view != "notLoaded" || request.Limit != 1 {
+			return false, nil
+		}
+	}
+	request.indexOnly = true
+	request.tools = &r.tools
+	ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
+	defer cancel()
+	result, err := read(ctx, r.runtime, r.session, request)
+	if err != nil || len(result) == 0 {
+		return false, nil
+	}
+	data, err := json.Marshal(webUIRPC{ID: rpc.ID, Result: result})
+	if err != nil {
+		return true, err
+	}
+	data, err = redactWebUIJSON(r.pool.c.store.redactor.Load(), data)
+	if err != nil {
+		return true, err
+	}
+	if len(data) > webUIHistoryPageBytes {
+		return false, nil
+	}
+	r.mu.Lock()
+	delete(r.pending, webUIID(rpc.ID))
+	delete(r.itemRequests, webUIID(rpc.ID))
+	if !request.metadata {
+		r.historyFallback = true
+	}
+	r.mu.Unlock()
+	return true, r.pool.send(r.ctx, protocol.WebUIFrame{ID: r.id, Action: "output", Data: data})
 }

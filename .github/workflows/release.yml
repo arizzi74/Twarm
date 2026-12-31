@@ -19,6 +19,10 @@ on:
         description: With worker_maintenance_only, prove native Claude MCP scope and run only affected tests
         type: boolean
         default: false
+      recent_history_only:
+        description: With worker_maintenance_only, validate the persistent recent history index and progressive history loading
+        type: boolean
+        default: false
       browser_persistence_only:
         description: With worker_maintenance_only, validate browser login persistence, SOCKS5 settings and agent routing
         type: boolean
@@ -81,6 +85,7 @@ jobs:
       claude_mcp_only: ${{ steps.scope.outputs.claude_mcp_only }}
       worker_maintenance_only: ${{ steps.scope.outputs.worker_maintenance_only }}
       browser_persistence_only: ${{ steps.scope.outputs.browser_persistence_only }}
+      recent_history_only: ${{ steps.scope.outputs.recent_history_only }}
       webui_only: ${{ steps.scope.outputs.webui_only }}
       webui_questions_only: ${{ steps.scope.outputs.webui_questions_only }}
       installer_only: ${{ steps.scope.outputs.installer_only }}
@@ -106,6 +111,7 @@ jobs:
           ARCHIVE_COMPATIBILITY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.archive_compatibility_only }}
           CLAUDE_MCP_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.claude_mcp_only }}
           BROWSER_PERSISTENCE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.browser_persistence_only }}
+          RECENT_HISTORY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.recent_history_only }}
           WORKER_MAINTENANCE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.worker_maintenance_only }}
           WEBUI_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.webui_only }}
           WEBUI_QUESTIONS_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.webui_questions_only }}
@@ -125,7 +131,7 @@ jobs:
             exit 1
           fi
           modifiers=0
-          for modifier in "$TWARM_MIGRATION_ONLY" "$ARCHIVE_COMPATIBILITY_ONLY" "$CLAUDE_MCP_ONLY" "$BROWSER_PERSISTENCE_ONLY"; do
+          for modifier in "$TWARM_MIGRATION_ONLY" "$ARCHIVE_COMPATIBILITY_ONLY" "$CLAUDE_MCP_ONLY" "$BROWSER_PERSISTENCE_ONLY" "$RECENT_HISTORY_ONLY"; do
             if [[ "$modifier" == 'true' ]]; then modifiers=$((modifiers + 1)); fi
           done
           if (( modifiers > 1 )); then
@@ -150,6 +156,11 @@ jobs:
             echo 'The browser modifier requires guarded worker maintenance mode.' >&2
             exit 1
           fi
+          if [[ "$RECENT_HISTORY_ONLY" == 'true' && "$WORKER_MAINTENANCE_ONLY" != 'true' ]]; then
+            echo 'The recent history modifier requires guarded worker maintenance mode.' >&2
+            exit 1
+          fi
+          printf 'recent_history_only=false\n' >> "$GITHUB_OUTPUT"
           printf 'browser_persistence_only=false\n' >> "$GITHUB_OUTPUT"
           selected=0
           for mode in "$INSTALLER_ONLY" "$CLAUDE_COMPACTION_ONLY" "$CLAUDE_USAGE_ONLY" "$CLAUDE_SKILLS_ONLY" "$WEBUI_QUESTIONS_ONLY" "$WEBUI_ONLY" "$WORKER_MAINTENANCE_ONLY"; do
@@ -172,6 +183,7 @@ jobs:
             if [[ "$CLAUDE_MCP_ONLY" == 'true' ]]; then scope=claude-mcp; fi
             if [[ "$ARCHIVE_COMPATIBILITY_ONLY" == 'true' ]]; then scope=archive-compatibility; fi
             if [[ "$BROWSER_PERSISTENCE_ONLY" == 'true' ]]; then scope=browser-persistence; fi
+            if [[ "$RECENT_HISTORY_ONLY" == 'true' ]]; then scope=recent-history; fi
             python3 scripts/check-installer-release.py --scope "$scope" --repo "$RELEASE_REPO" --tag "$RELEASE_TAG" --baseline "$BASELINE_TAG" --commit "$RELEASE_COMMIT"
             printf 'installer_only=false\nworker_maintenance_only=true\n' >> "$GITHUB_OUTPUT"
             if [[ "$TWARM_MIGRATION_ONLY" == 'true' ]]; then printf 'twarm_migration_only=true\n' >> "$GITHUB_OUTPUT"; fi
@@ -179,6 +191,7 @@ jobs:
             if [[ "$CLAUDE_MCP_ONLY" == 'true' ]]; then printf 'claude_mcp_only=true\n' >> "$GITHUB_OUTPUT"; fi
             if [[ "$ARCHIVE_COMPATIBILITY_ONLY" == 'true' ]]; then printf 'archive_compatibility_only=true\n' >> "$GITHUB_OUTPUT"; fi
             if [[ "$BROWSER_PERSISTENCE_ONLY" == 'true' ]]; then printf 'browser_persistence_only=true\n' >> "$GITHUB_OUTPUT"; fi
+            if [[ "$RECENT_HISTORY_ONLY" == 'true' ]]; then printf 'recent_history_only=true\n' >> "$GITHUB_OUTPUT"; fi
           elif [[ "$WEBUI_ONLY" == 'true' ]]; then
             test "$RELEASE_REF" = "refs/tags/$RELEASE_TAG"
             python3 scripts/check-installer-release.py --scope webui --repo "$RELEASE_REPO" --tag "$RELEASE_TAG" --baseline "$BASELINE_TAG" --commit "$RELEASE_COMMIT"
@@ -456,12 +469,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_ci_installer_release.py
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
       - name: Check Claude startup, cancellation and native lifecycle
-        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true'
+        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true'
         run: |
           go vet ./internal/claudeadapter ./internal/workerrestart ./internal/worker ./internal/registry ./internal/gateway ./internal/admin ./internal/protocol ./internal/telegramcommands ./cmd/claude-worker ./cmd/codex-worker
           go test -race ./internal/claudeadapter ./internal/workerrestart ./internal/protocol ./internal/telegramcommands ./cmd/claude-worker ./cmd/codex-worker -count=1
       - name: Check durable worker routing and restart authorization
-        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true'
+        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true'
         run: |
           go test -race ./internal/worker -run 'Test(Agent|Store|WorkerRestart|ClaudeWorkerIntegration|WebUICommandIsTypedScopedAndNeverReplayed)' -count=1
           go test -race ./internal/registry -run 'Test(TelegramWorkerRestart|WebUIWorkerRestart)' -count=1
@@ -472,6 +485,12 @@ jobs:
         run: |
           go vet ./internal/interactive ./internal/protocol ./internal/codexadapter ./internal/claudeadapter ./internal/worker ./internal/admin
           go test -race ./internal/interactive ./internal/protocol ./internal/codexadapter ./internal/claudeadapter ./internal/worker ./internal/admin -run 'Test.*(Browser|WebUIRejectsClientContext)' -count=1 -timeout=5m
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_ci_release_runner_retry.py
+      - name: Check durable recent history, native pagination and scoped cleanup
+        if: needs.release-mode.outputs.recent_history_only == 'true'
+        run: |
+          go vet ./internal/worker ./internal/codexadapter ./internal/admin
+          go test -race ./internal/worker ./internal/codexadapter ./internal/admin -run 'Test.*(WebUIRecentHistory|WebUIHistory|WebUIActivePreview|WebUIObserver|WebUITool|Transcript|WebUIItemPages|NativeHistoryRecovery|StoreReopen|ArchiveVisibility|ArchiveDiscovered|DeleteSession)' -count=1 -timeout=5m
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_ci_release_runner_retry.py
       - name: Check Claude MCP controls and lifecycle
         if: needs.release-mode.outputs.claude_mcp_only == 'true'
@@ -502,7 +521,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Check browser confirmation and session isolation
-        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true'
+        if: needs.release-mode.outputs.claude_mcp_only != 'true' && needs.release-mode.outputs.archive_compatibility_only != 'true' && needs.release-mode.outputs.twarm_migration_only != 'true' && needs.release-mode.outputs.browser_persistence_only != 'true' && needs.release-mode.outputs.recent_history_only != 'true'
         run: |
           node scripts/test-webui-worker-restart.cjs
           node scripts/test-webui.cjs
@@ -512,6 +531,11 @@ jobs:
           node scripts/test-webui-browser.cjs
           npx playwright install --with-deps webkit
           WEBUI_BROWSER=webkit node scripts/test-webui-browser.cjs
+      - name: Check progressive history, cached startup and lazy tool expansion
+        if: needs.release-mode.outputs.recent_history_only == 'true'
+        run: |
+          node scripts/test-webui-progressive-history.cjs
+          node scripts/test-webui-tools.cjs
       - name: Check Claude MCP browser commands
         if: needs.release-mode.outputs.claude_mcp_only == 'true'
         run: node scripts/test-webui-claude-mcp.cjs

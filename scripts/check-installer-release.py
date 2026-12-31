@@ -377,6 +377,33 @@ BROWSER_PERSISTENCE_ALLOWED = frozenset({
 })
 
 
+RECENT_HISTORY_ALLOWED = frozenset({
+    '.github/workflows/installer-release-launch.yml',
+    '.github/workflows/release.yml',
+    '.github/workflows/retry-release-runners.yml',
+    'docs/webui.md',
+    'internal/admin/static/webui.js',
+    'internal/buildinfo/version.go',
+    'internal/codexadapter/transcript_page.go',
+    'internal/worker/agent.go',
+    'internal/worker/connection.go',
+    'internal/worker/delete_session.go',
+    'internal/worker/session_archive_store.go',
+    'internal/worker/store.go',
+    'internal/worker/webui.go',
+    'internal/worker/webui_history.go',
+    'internal/worker/webui_history_cache.go',
+    'internal/worker/webui_native_test.go',
+    'internal/worker/webui_recent_history.go',
+    'internal/worker/webui_recent_history_test.go',
+    'internal/worker/webui_tools_test.go',
+    'scripts/check-installer-release.py',
+    'scripts/test-webui-progressive-history.cjs',
+    'scripts/test_ci_installer_release.py',
+    'scripts/test_ci_release_runner_retry.py',
+})
+
+
 class ScopeError(Exception):
     pass
 
@@ -386,7 +413,7 @@ def git(*arguments, root=ROOT):
 
 
 def validate(tag, baseline, commit, latest, root=ROOT, scope="installer"):
-    if scope not in ("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence"):
+    if scope not in ("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence", "recent-history"):
         raise ScopeError("Unknown focused release scope")
     target = STABLE.fullmatch(tag)
     previous = STABLE.fullmatch(baseline)
@@ -405,7 +432,7 @@ def validate(tag, baseline, commit, latest, root=ROOT, scope="installer"):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     names = git("diff", "--name-only", "--no-renames", "-z", base, commit, "--", root=root).split(b"\0")
     changed = {name.decode("utf-8", errors="strict") for name in names if name}
-    allowed = {"installer": ALLOWED, "claude-compaction": COMPACTION_ALLOWED, "claude-usage": USAGE_ALLOWED, "claude-skills": SKILLS_ALLOWED, "claude-skills-ui": SKILLS_UI_ALLOWED, "webui-questions": QUESTIONS_ALLOWED, "webui": WEBUI_ALLOWED, "worker-maintenance": WORKER_MAINTENANCE_ALLOWED, "claude-mcp": CLAUDE_MCP_ALLOWED, "archive-compatibility": ARCHIVE_COMPATIBILITY_ALLOWED, "twarm-migration": TWARM_MIGRATION_ALLOWED, "twarm-cutover": TWARM_CUTOVER_ALLOWED, "browser-persistence": BROWSER_PERSISTENCE_ALLOWED}[scope] | {f"docs/releases/{tag}.md"}
+    allowed = {"installer": ALLOWED, "claude-compaction": COMPACTION_ALLOWED, "claude-usage": USAGE_ALLOWED, "claude-skills": SKILLS_ALLOWED, "claude-skills-ui": SKILLS_UI_ALLOWED, "webui-questions": QUESTIONS_ALLOWED, "webui": WEBUI_ALLOWED, "worker-maintenance": WORKER_MAINTENANCE_ALLOWED, "claude-mcp": CLAUDE_MCP_ALLOWED, "archive-compatibility": ARCHIVE_COMPATIBILITY_ALLOWED, "twarm-migration": TWARM_MIGRATION_ALLOWED, "twarm-cutover": TWARM_CUTOVER_ALLOWED, "browser-persistence": BROWSER_PERSISTENCE_ALLOWED, "recent-history": RECENT_HISTORY_ALLOWED}[scope] | {f"docs/releases/{tag}.md"}
     if not changed or changed - allowed:
         raise ScopeError("Focused release contains an empty or out-of-scope change set")
     # Even an allowed path must remain an ordinary file, never executable
@@ -433,7 +460,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("repo", "tag", "baseline", "commit"):
         parser.add_argument("--" + name, required=True)
-    parser.add_argument("--scope", choices=("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence"), default="installer")
+    parser.add_argument("--scope", choices=("installer", "claude-compaction", "claude-usage", "claude-skills", "claude-skills-ui", "webui-questions", "webui", "worker-maintenance", "claude-mcp", "archive-compatibility", "twarm-migration", "twarm-cutover", "browser-persistence", "recent-history"), default="installer")
     args = parser.parse_args()
     try:
         changed = validate(args.tag, args.baseline, args.commit, latest_release(args.repo), scope=args.scope)

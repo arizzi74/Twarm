@@ -172,18 +172,20 @@ jobs:
               jobs = latest_jobs(base, run, token)
               skipped = set(ALLOWED_SKIPPED_JOBS)
               if run["event"] == "workflow_dispatch":
-                  # Only the guarded browser release may retry. Require its
+                  # Only explicitly guarded focused releases may retry. Require their
                   # successful scoped checks before retrying native capacity.
                   focused = [job for job in jobs if job.get("name") == "worker-maintenance-tests"]
-                  required_steps = {
-                      "Check encrypted browser state, SOCKS5 and agent routing",
-                      "Check browser settings and shared mobile and desktop controls",
-                  }
+                  required_steps = (
+                      {"Check encrypted browser state, SOCKS5 and agent routing",
+                       "Check browser settings and shared mobile and desktop controls"},
+                      {"Check durable recent history, native pagination and scoped cleanup",
+                       "Check progressive history, cached startup and lazy tool expansion"},
+                  )
                   if len(focused) != 1 or focused[0].get("conclusion") != "success":
                       return False
                   succeeded = {step.get("name") for step in focused[0].get("steps", [])
                                if step.get("status") == "completed" and step.get("conclusion") == "success"}
-                  if not required_steps <= succeeded:
+                  if not any(steps <= succeeded for steps in required_steps):
                       return False
                   skipped.update({"go-checks", "browser", "native-session-archive"})
                   # A dispatch refers to a stable tag, never an arbitrary branch.

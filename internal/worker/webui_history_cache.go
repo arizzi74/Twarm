@@ -32,12 +32,13 @@ type webUIHistorySource interface {
 }
 
 type webUIHistoryRequest struct {
-	Cursor, Direction string
-	Limit             int
-	conversation      bool
-	tools             *webUITools
-	tool              *webUIToolTarget
-	timestamps        chan<- *webUIHistoryTimestampWork
+	Cursor, Direction   string
+	Limit               int
+	conversation        bool
+	indexOnly, metadata bool
+	tools               *webUITools
+	tool                *webUIToolTarget
+	timestamps          chan<- *webUIHistoryTimestampWork
 }
 type webUIHistoryEntry struct {
 	TurnID          string          `json:"turnId"`
@@ -78,8 +79,9 @@ func webUIHistoryMilliseconds(raw json.RawMessage) *int64 {
 }
 
 type webUIHistoryPage struct {
-	Data       []webUIHistoryEntry `json:"data"`
-	NextCursor string              `json:"nextCursor,omitempty"`
+	Data           []webUIHistoryEntry `json:"data"`
+	NextCursor     string              `json:"nextCursor,omitempty"`
+	RefreshPending bool                `json:"refreshPending,omitempty"`
 }
 type webUIHistoryScope struct {
 	Runtime, Thread string
@@ -99,13 +101,16 @@ type webUIHistorySnapshot struct {
 	created, used    time.Time
 }
 type webUIHistoryPosition struct {
-	scope        webUIHistoryScope
-	direction    string
-	snapshot     string
-	index        int
-	nativeCursor string
-	done         bool
-	created      time.Time
+	scope            webUIHistoryScope
+	direction        string
+	snapshot         string
+	index            int
+	nativeCursor     string
+	anchorTurn       string
+	anchorQuery      rolloutTimestampQuery
+	anchorCandidates []rolloutTimestampQuery
+	done             bool
+	created          time.Time
 }
 type webUIHistoryCache struct {
 	mu          sync.Mutex
@@ -288,6 +293,12 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 	if _, err := auth.CanonicalWorkspace(s.session.CWD, s.agent.cfg.AllowedWorkspaceRoots); err != nil {
 		return nil, validationError("The conversation workspace is no longer allowed.")
 	}
+	if request.history.indexOnly {
+		if request.history.Limit < 1 || request.history.Limit > 20 || request.history.Direction != "desc" || request.history.Cursor != "" {
+			return nil, validationError("Invalid recent history request.")
+		}
+		return s.recentHistoryPage(request, client)
+	}
 	// Recheck source identity and the persisted workspace even for cache hits.
 	// The browser separately validates authoritative live cwd on resume.
 	thread, err := client.ReadThread(ctx, s.session.ThreadID, false)
@@ -350,10 +361,20 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 				return nil, readErr
 			}
 			if len(metadata.Data) == 0 {
+				if position.anchorTurn != "" {
+					return nil, validationError("Conversation changed while it was loading. Refresh the conversation.")
+				}
 				position.done = true
 				break
 			}
 			turn := metadata.Data[0]
+			if position.anchorTurn != "" && turn.ID != position.anchorTurn {
+				position.nativeCursor = metadata.NextCursor
+				if position.nativeCursor == "" {
+					return nil, validationError("Conversation changed while it was loading. Refresh the conversation.")
+				}
+				continue
+			}
 			target := webUIToolTarget{turn: turn.ID, cursor: position.nativeCursor, direction: history.Direction}
 			var preview *webUIActivePreview
 			if webUIHistoryTerminal(turn.Status) {
@@ -407,6 +428,15 @@ func (s *sessionActor) webUIHistory(request webUIActorCommand) (json.RawMessage,
 			position.index = 0
 			if history.Direction == "desc" {
 				position.index = len(snapshot.turn.Items) - 1
+			}
+			if position.anchorTurn != "" {
+				// Find the exact native item, or a uniquely matching redacted
+				// message when old Codex versions synthesize IDs on replay.
+				if index := recentHistoryAnchorIndex(snapshot.turn.Items, position); index >= 0 {
+					position.index = index - 1
+				}
+				position.anchorTurn = ""
+				position.anchorCandidates = nil
 			}
 		}
 		for position.index >= 0 && position.index < len(snapshot.turn.Items) && len(page.Data) < history.Limit {

@@ -11,8 +11,8 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
   const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const sessions = ['native', 'other', 'legacy'].map(id => ({ session_id: id, codex_thread_id: 'thread-' + id, worker_id: id,
-    worker_name: id, runtime_id: id, runtime_name: 'Codex', name: id, cwd: '/projects/' + id, state: id === 'native' ? 'running' : 'idle' }));
+  const sessions = ['native', 'other', 'legacy', 'indexed'].map(id => ({ session_id: id, codex_thread_id: 'thread-' + id, worker_id: id,
+    worker_name: id, runtime_id: id, runtime_name: 'Codex', name: id, cwd: '/projects/' + id, state: ['native', 'indexed'].includes(id) ? 'running' : 'idle' }));
   await page.route('https://webui.test/**', route => {
     const url = new URL(route.request().url());
     const reply = body => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
@@ -28,7 +28,7 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
   await page.addInitScript(sessions => {
     window.testSockets = []; window.testSent = [];
     window.testDate = 1790965260000;
-    window.testHoldTopUp = true;
+    window.testHoldTopUp = true; window.indexReady = false;
     const nativeEntry = index => ({ turnId: 'turn-' + index, startedAtMs: index === 23 ? window.testDate + 23000 : null, completedAtMs: null,
       item: { id: 'native-' + index, type: 'agentMessage', text: 'Native message ' + index + '\n\n' + 'Saved detail. '.repeat(40) } });
     const legacyEntry = index => ({ turnId: 'legacy-turn-' + index, turnStartedAt: window.testDate / 1000 + index, turnStatus: 'completed',
@@ -59,11 +59,14 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
             const offset = Number(frame.params.cursor || 0), turns = Array.from({ length: 24 }, (_, i) => ({ id: 'turn-' + (23 - i), status: i === 0 ? 'inProgress' : 'completed', startedAt: window.testDate / 1000 + 23 - i, items: [] }));
             result = { data: turns.slice(offset, offset + frame.params.limit), nextCursor: offset + frame.params.limit < turns.length ? String(offset + frame.params.limit) : null };
             if (frame.params.cursor) { this.heldMetadata = { frame, result }; return; }
-          } else result = { data: [{ id: this.session + '-turn-23', status: 'completed', startedAt: window.testDate / 1000 + 23, items: [] }], nextCursor: null };
+          } else if (this.session === 'indexed') result = { data: [{ id: 'indexed-turn', status: 'inProgress', items: [] }] };
+          else result = { data: [{ id: this.session + '-turn-23', status: 'completed', startedAt: window.testDate / 1000 + 23, items: [] }], nextCursor: null };
         } else if (frame.method === 'thread/items/list') {
           if (this.session === 'native') {
             const offset = Number(frame.params.cursor || 0), items = Array.from({ length: 24 }, (_, i) => nativeEntry(23 - i));
             result = { data: items.slice(offset, offset + frame.params.limit), nextCursor: offset + frame.params.limit < items.length ? String(offset + frame.params.limit) : null };
+          } else if (this.session === 'indexed') {
+            result = window.indexReady ? { data: Array.from({length: 20}, (_, i) => ({turnId:'indexed-turn', item:{id:'indexed-'+(19-i),type:'agentMessage',text:'Saved indexed message '+(19-i)}})), nextCursor:'worker:older' } : {data:[],refreshPending:true};
           } else if (this.session === 'legacy') {
             if (!frame.params.cursor) result = { data: [legacyEntry(23), legacyEntry(22), legacyEntry(21)], nextCursor: 'empty' };
             else if (frame.params.cursor === 'empty') result = { data: [], nextCursor: '21' };
@@ -196,6 +199,17 @@ const assets = process.env.WEBUI_ASSETS || path.resolve(__dirname, '../internal/
     assert.equal(await page.evaluate(() => window.testSent.filter(frame => frame.session === 'legacy' && frame.method === 'thread/items/list').length), toppedUpReads + 1, 'Reader-initiated paging retains the continuation after automatic fill');
     assert.equal(await page.evaluate(() => window.testSent.filter(frame => ['turn/start', 'turn/steer'].includes(frame.method)).length), 1, 'Background work never replays a prompt');
     assert.ok(await page.evaluate(() => window.testSockets.every(socket => socket.maximumPending <= 4)), 'Bootstrap background requests leave capacity for an interactive send');
+    await choose('indexed');
+    assert.equal(await page.locator('#stop').isVisible(), true, 'A cold recent index cannot disable steering');
+    await page.locator('#prompt').fill('Continue while the index warms.');
+    assert.equal(await page.locator('#send').isDisabled(), false);
+    await current({method:'item/completed',params:{threadId:'thread-indexed',turnId:'indexed-turn',item:{id:'indexed-19',type:'agentMessage',text:'Newest live update'}}});
+    await page.waitForSelector('[data-item-id="indexed-19"]');
+    await page.evaluate(() => {window.indexReady=true;});
+    await page.waitForFunction(() => document.querySelectorAll('#messages article').length===20);
+    assert.match(await page.locator('[data-item-id="indexed-19"]').textContent(),/Newest live update/);
+    assert.equal(await page.locator('#prompt').inputValue(),'Continue while the index warms.');
+    assert.equal(await page.locator('#older').isVisible(),true);
     assert.deepEqual(errors, []);
     console.log('Progressive Web UI history checks passed: native dates, latest-turn checkpoint, bounded partial/empty continuations, live output, cursor ownership, asynchronous timestamp enrichment, scroll anchors and session fences.');
   } finally { await browser.close(); }

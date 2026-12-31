@@ -343,6 +343,11 @@ func (r *webUIRelay) forwardInput(conn *websocket.Conn, data []byte) error {
 		r.observerReady = true
 		r.mu.Unlock()
 	}
+	// A current worker can answer the initial, bounded transcript and active
+	// turn state from its observer index before any native history request.
+	if handled, err := r.sendRecentHistory(rpc); handled || err != nil {
+		return err
+	}
 	if rpc.Method == webUIConversationMethod || rpc.Method == webUIToolMethod {
 		return r.history(rpc)
 	}

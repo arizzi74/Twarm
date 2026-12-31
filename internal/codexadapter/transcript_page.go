@@ -22,6 +22,9 @@ type TranscriptTurn struct {
 	Items       []json.RawMessage `json:"items"`
 	StartedAt   *int64            `json:"startedAt"`
 	CompletedAt *int64            `json:"completedAt"`
+	Error       *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
 }
 
 // ReadTranscriptTurnPage requests at most one source turn. Official runtimes

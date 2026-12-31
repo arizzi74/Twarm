@@ -141,6 +141,15 @@ class ReleaseRunnerRetryTest(unittest.TestCase):
                     self.responses["GET", self.base + "/git/ref/tags/" + self.run["head_branch"]]["object"]["sha"] = "b" * 40
                 self.assert_refused()
 
+    def test_recent_history_dispatch_requires_both_scoped_steps(self):
+        focused = self.browser_dispatch()
+        focused["steps"][0]["name"] = "Check durable recent history, native pagination and scoped cleanup"
+        focused["steps"][1]["name"] = "Check progressive history, cached startup and lazy tool expansion"
+        self.assertTrue(self.invoke())
+        self.calls.clear()
+        focused["steps"][1]["conclusion"] = "failure"
+        self.assert_refused()
+
     def test_unproven_dispatch_is_refused(self):
         self.run["event"] = self.event["workflow_run"]["event"] = "workflow_dispatch"
         self.assert_refused()

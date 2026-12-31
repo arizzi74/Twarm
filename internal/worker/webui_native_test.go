@@ -39,6 +39,7 @@ func TestWebUINativeAppServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	thread := nativeSavedFixture(t, dir)
+	materializeRecentFixtureTurn(t, dir, thread)
 	socket := filepath.Join(dir, "backend.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -151,6 +152,56 @@ func TestWebUINativeAppServer(t *testing.T) {
 		pool.receive(protocol.WebUIFrame{ID: id, Action: "close"})
 		pool.wg.Wait()
 	}
+	// Exercise the actual relay's indexed fast path on the same isolated
+	// native runtime. A cold read may return while the background source warms.
+	c.recentHistoryWebUI = a.webUIHistory
+	indexID := uuid.NewString()
+	pool.receive(protocol.WebUIFrame{ID: indexID, Action: "open", RuntimeID: runtime.ID, RuntimeGeneration: runtime.Generation, SessionID: session.ID})
+	if frame := nextWebUIFrame(t, frames); frame.Action != "ready" {
+		t.Fatalf("indexed open: %v", frame.Action)
+	}
+	readIndexed := func(requestID int, method string, params map[string]any) json.RawMessage {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"id": requestID, "method": method, "params": params})
+		pool.receive(protocol.WebUIFrame{ID: indexID, Action: "input", Data: payload})
+		for {
+			frame := nextWebUIFrame(t, frames)
+			if frame.Action == "error" {
+				t.Fatalf("indexed relay failed: %s", frame.Error)
+			}
+			var reply struct {
+				ID     int
+				Result json.RawMessage
+				Error  json.RawMessage
+			}
+			if json.Unmarshal(frame.Data, &reply) != nil || reply.ID != requestID {
+				continue
+			}
+			if len(reply.Error) > 0 || len(reply.Result) == 0 {
+				t.Fatalf("indexed %s failed: %s", method, reply.Error)
+			}
+			return reply.Result
+		}
+	}
+	readIndexed(101, "thread/resume", map[string]any{})
+	readIndexed(102, "thread/turns/list", map[string]any{"limit": 1, "itemsView": "notLoaded"})
+	var recent webUIHistoryPage
+	for attempt := 0; attempt < 30; attempt++ {
+		raw := readIndexed(103+attempt, "thread/items/list", map[string]any{"limit": 20})
+		recent = webUIHistoryPage{}
+		if err := json.Unmarshal(raw, &recent); err != nil {
+			t.Fatal(err)
+		}
+		if !recent.RefreshPending {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if recent.RefreshPending || len(recent.Data) == 0 || a.store.loadRecentHistory(session) == nil {
+		t.Fatalf("native recent-history warmup did not persist the saved fixture: pending=%v visible=%d saved=%+v", recent.RefreshPending, len(recent.Data), a.store.loadRecentHistory(session))
+	}
+	pool.receive(protocol.WebUIFrame{ID: indexID, Action: "close"})
+	pool.wg.Wait()
 	// A guaranteed absent thread exercises the official input decoder without
 	// starting model work. The native error must reach thread lookup, not reject
 	// the image input schema or inline data URL.
@@ -165,4 +216,43 @@ func TestWebUINativeAppServer(t *testing.T) {
 	}
 	waitFor(t, func() bool { return proxy.checkIdle() == nil })
 	t.Log("Official app-server resume, restricted quota read, bounded history, detach and reconnect succeeded without any CLI process or model turn.")
+}
+
+// The original offline fixture stores only raw messages. Give the history
+// test a complete native turn, including the user-visible event records.
+func materializeRecentFixtureTurn(t *testing.T, home, thread string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "*-"+thread+".jsonl"))
+	if err != nil || len(paths) != 1 {
+		t.Fatal("missing offline rollout fixture")
+	}
+	raw, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatal("unexpected offline fixture layout")
+	}
+	now := time.Now().UTC()
+	turn := uuid.NewString()
+	event := func(payload map[string]any) string {
+		b, err := json.Marshal(map[string]any{"timestamp": now.Format(time.RFC3339Nano), "type": "event_msg", "payload": payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	lines = []string{
+		lines[0],
+		event(map[string]any{"type": "task_started", "turn_id": turn, "root_turn_id": turn, "started_at": now.Unix(), "model_context_window": 128000}),
+		lines[1],
+		event(map[string]any{"type": "user_message", "message": "Saved offline reconnect-test fixture.", "images": []string{}, "text_elements": []any{}}),
+		lines[2],
+		event(map[string]any{"type": "agent_message", "phase": "final_answer", "message": "Recorded offline."}),
+		event(map[string]any{"type": "task_complete", "turn_id": turn, "root_turn_id": turn, "last_agent_message": "Recorded offline.", "started_at": now.Unix(), "completed_at": now.Unix(), "duration_ms": 0}),
+	}
+	if err := os.WriteFile(paths[0], []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
